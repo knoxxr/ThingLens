@@ -27,6 +27,14 @@ from ..scheduler import queue as q
 from ..scheduler.planner import estimate_interval
 from ..tb.adapter import DAY_MS, EntityRec, TbAdapter
 from . import analysis as an
+from .timeseries import ts_sync
+
+
+def corr_check_task(ctx, p: dict) -> None:
+    """[C]·[F] 상관 기준선·변화·중복 — 로컬 캐시만 사용 (TB 요청 없음)."""
+    from ..corr_service import corr_check
+    from ..tsstore import TsStore
+    corr_check(ctx.conn, TsStore(ctx.settings.ts_root, ctx.settings.raw_retention_h), ctx.settings)
 from ..tb.client import TbError
 
 ENTITY_TYPES = ("DEVICE", "ASSET")
@@ -106,6 +114,11 @@ def finish_cycle(ctx: Ctx, p: dict) -> str | None:
         for r in conn.execute("SELECT e.id FROM entity e WHERE e.deleted_ms IS NULL AND e.profile_synced_ms IS NOT NULL"
                               " AND (e.quality_checked_ms IS NULL OR e.quality_checked_ms < ?)", (due,)).fetchall():
             q.enqueue(conn, "QUALITY_CHECK", {"entity_id": r["id"]}, q.PRIO_QUALITY, f"quality:{r['id']}")
+        ts_due = now_ms() - int(ctx.settings.ts_sync_interval_h * 3_600_000)
+        for r in conn.execute("SELECT id FROM entity WHERE deleted_ms IS NULL AND ts_synced_ms IS NOT NULL"
+                              " AND ts_synced_ms < ?", (ts_due,)).fetchall():
+            q.enqueue(conn, "TS_SYNC", {"entity_id": r["id"]}, q.PRIO_TS_INCREMENTAL, f"ts:{r['id']}")
+        q.enqueue(conn, "CORR_CHECK", {}, q.PRIO_FINISH - 5, "corr-check")  # 로컬 계산 (TB 요청 없음)
         n_changes = conn.execute("SELECT COUNT(*) FROM metadata_change WHERE cycle_id=?", (cid,)).fetchone()[0]
         conn.execute("UPDATE sync_cycle SET status=?, finished_ms=?, changes=? WHERE id=?",
                      (status, now_ms(), n_changes, cid))
@@ -322,6 +335,8 @@ def profile_keys(ctx: Ctx, p: dict) -> None:
     t = now_ms()
     conn.execute("UPDATE entity SET profile_synced_ms=?, quality_checked_ms=? WHERE id=?", (t, t, ent["id"]))
     an.analyze_entity(conn, ent["id"])
+    if ent["ts_synced_ms"] is None:
+        q.enqueue(conn, "TS_SYNC", {"entity_id": ent["id"]}, q.PRIO_BACKFILL, f"ts:{ent['id']}")
 
 
 def quality_check(ctx: Ctx, p: dict) -> None:
@@ -357,5 +372,7 @@ HANDLERS = {
     "PROFILE_KEYS": profile_keys,
     "QUALITY_CHECK": quality_check,
     "ANALYZE_ALL": analyze_all,
+    "TS_SYNC": ts_sync,
+    "CORR_CHECK": corr_check_task,
     "FINISH_CYCLE": finish_cycle,
 }

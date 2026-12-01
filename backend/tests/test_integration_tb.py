@@ -198,3 +198,74 @@ def test_phase4_consistency_against_real_tb(tmp_path, settings):
     props = {p["id"]: p for p in api.get("/api/naming/proposals", headers=h).json()}
     t = props["TS:temperature"]
     assert t["proposed_key"] == "temperature" and {r["from"] for r in t["renames"]} == {"temp", "Temperature_C"}
+
+
+def test_phase5_timeseries_and_correlation_against_real_tb(tmp_path, settings):
+    from fastapi.testclient import TestClient
+    from thinglens.api.app import create_app
+    from thinglens.auth.users import create_user
+    settings.tb_url = TB_URL
+    settings.tb_username = os.environ.get("THINGLENS_IT_TB_USER", "tenant@thingsboard.org")
+    settings.tb_password = os.environ.get("THINGLENS_IT_TB_PASSWORD", "tenant")
+    settings.rate_max = 20.0
+    settings.page_size = 100
+    settings.db_path = str(tmp_path / "it5.db")
+    settings.ts_root = str(tmp_path / "ts")
+    settings.backfill_days_high = 0.3      # 시드 1초 데이터 6시간 포함
+    settings.backfill_days_other = 8.0     # 시드 1분 데이터 7일 포함
+    settings.ts_requests_per_task = 200
+    settings.corr_baseline_days = 7
+    conn = connect(settings.db_path)
+    t0 = time.time()
+    build_worker(conn, settings).run_until_idle()
+    _assert_cycle_done(conn)
+    pending = conn.execute("SELECT COUNT(*) FROM sync_task WHERE kind='TS_SYNC' AND status!='DONE'").fetchone()[0]
+    assert pending == 0
+    print(f"\n수집+분석 {time.time() - t0:.0f}s")
+    create_user(conn, "admin", "admin-pass-1", "ADMIN")
+    api = TestClient(create_app(settings))
+    h = {"Authorization": "Bearer " + api.post("/api/auth/login", json={"login": "admin", "password": "admin-pass-1"}).json()["token"]}
+    eid = {r["name"]: r["id"] for r in conn.execute("SELECT id, name FROM entity")}
+
+    # [C] 상관 변화: TS-A3 (최근 2일 형제와 상관 붕괴)
+    ev = api.get("/api/analysis/events", headers=h).json()
+    print("상관 변화:", [(e["entity"], e["key"], e["pattern"], e["r_base"], e["r_now"]) for e in ev])
+    assert any(e["entity"] == "TS-A3" and e["key"] == "Temperature_C" and e["pattern"] == "SINGLE" for e in ev)
+    assert not [e for e in ev if e["entity"] in ("TS-A1", "TS-A2", "TS-A5")]
+
+    # 지연 상관: PUMP-A1 p1_out 이 current 를 5초 늦게 따라감 (1초 해상도)
+    d = api.post("/api/analysis/pair", headers=h, json={
+        "a": f'{eid["PUMP-A1"]}:current', "b": f'{eid["PUMP-A1"]}:p1_out', "hours": 2, "resolution": "1s"}).json()
+    print("지연:", d["lag_seconds"], d["r_at_lag"])
+    assert d["lag_seconds"] == 5 and d["r_at_lag"] > 0.9
+
+    # [F] 중복 센서와 측정 공백
+    red = api.get("/api/analysis/redundancy", headers=h).json()
+    pairs = {frozenset((x["a"], x["b"])) for x in red if x["semantic"] == "temperature"}
+    print("중복:", [(x["a"], x["b"], x["semantic"], x["residual"]) for x in red])
+    assert frozenset(("TS-A1", "TS-A5")) in pairs and len(pairs) == 1
+    gp = {(g["entity"], g["semantic"]) for g in api.get("/api/analysis/gaps", headers=h).json()}
+    print("공백:", sorted(gp))
+    assert ("TS-A5", "battery") in gp
+
+    # 상관 행렬: Line-A 온도
+    m = api.post("/api/analysis/correlation", headers=h, json={
+        "asset_id": eid["Line-A"], "semantics": ["temperature"], "hours": 24 * 5, "resolution": "10m",
+        "remove_daily": True}).json()
+    names = [s["label"].split(" · ")[0] for s in m["series"]]
+    excl = {x["label"].split(" · ")[0] for x in m["excluded"]}
+    assert {"TS-A1", "TS-A2", "TS-A3", "TS-A5"} <= set(names) and ("TS-A4" in excl or "TS-A4" in names)
+
+    # [A] 360°: TS-A1 과 가장 닮은 시리즈는 TS-A5 온도
+    top = api.get(f'/api/entities/{eid["TS-A1"]}/correlated', headers=h).json()
+    assert not [t for t in top if t["semantic"] == "battery"]
+    temp = [t for t in top if t["semantic"] == "temperature"]
+    print("TS-A1 상관 Top:", [(t["entity"], t["key"], t["r"]) for t in top[:5]])
+    assert temp and temp[0]["entity"] == "TS-A5"
+
+    # [K] 내보내기
+    r = api.get("/api/timeseries/export", headers=h, params={
+        "series": f'{eid["TS-A1"]}:temperature,{eid["TS-A5"]}:temperature', "hours": 24, "resolution": "1h"})
+    assert r.status_code == 200
+    lines = r.content.decode("utf-8-sig").strip().splitlines()
+    assert len(lines) >= 24 and "TS-A1" in lines[0]

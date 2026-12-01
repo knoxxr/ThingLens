@@ -35,21 +35,33 @@ class FakeTb:
         self.groups[gid] = {"type": gtype, "name": name, "members": list(members)}
         return gid
 
-    def points(self, spec, start, end, limit):
-        """spec: 주기(초) 또는 {"interval": 초, "gen": fn(ts)->값, "until": 마지막 ts}. 최신부터 limit개."""
+    def points(self, spec, start, end, limit, order="DESC"):
+        """spec: 주기(초) 또는 {"interval": 초, "gen": fn(ts)->값, "until": 마지막 ts}.
+        DESC 면 최신부터, ASC 면 오래된 것부터 limit개. [start, end] 구간 (TB와 같이 양끝 포함)."""
         if isinstance(spec, dict):
             iv, gen, until = spec["interval"], spec.get("gen"), spec.get("until", self.now_ms)
         else:
             iv, gen, until = spec, None, self.now_ms
         gen = gen or (lambda t: f"{20 + 5 * math.sin(t / 3_600_000):.3f}")
         step = int(iv * 1000)
-        t = min(until, end)
-        t -= (t - until) % step if t < until else 0
+        hi = min(until, end)
+        hi -= (hi - until) % step if hi < until else 0      # until 기준 격자에 맞춤
+        if hi < start:
+            return
+        lo = hi - ((hi - start) // step) * step
         n = 0
-        while t >= start and n < limit:
-            yield t, gen(t)
-            t -= step
-            n += 1
+        if order == "ASC":
+            t = lo
+            while t <= hi and n < limit:
+                yield t, gen(t)
+                t += step
+                n += 1
+        else:
+            t = hi
+            while t >= start and n < limit:
+                yield t, gen(t)
+                t -= step
+                n += 1
 
     # -- 모델 조작 ---------------------------------------------------------------
     def add_customer(self, title, parent=None) -> str:
@@ -143,7 +155,7 @@ class FakeTb:
                     if spec is None:
                         continue
                     if agg == "NONE":
-                        pts = list(self.points(spec, start, end, int(qs["limit"])))
+                        pts = list(self.points(spec, start, end, int(qs["limit"]), qs.get("orderBy", "DESC")))
                         if pts:
                             out[k] = [{"ts": t, "value": v} for t, v in pts]
                     else:

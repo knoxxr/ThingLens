@@ -18,6 +18,9 @@ def settings(tmp_path):
     s.rate_windows = []
     s.rate_default_factor = 1.0
     s.page_size = 2  # 페이지 넘김까지 검증
+    s.ts_root = str(tmp_path / "ts")
+    s.backfill_days_high = 0.05   # 테스트에서는 짧게 (1초 키 72분)
+    s.backfill_days_other = 2.0
     return s
 
 

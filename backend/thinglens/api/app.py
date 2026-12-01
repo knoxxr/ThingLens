@@ -19,6 +19,8 @@ from ..semantics.dictionary import ATTRIBUTE_ROLES, SEMANTICS
 from ..semantics.infer import DATA_TYPE_KO
 from ..sync.analysis import analyze_entity
 from .. import consistency as cons
+from .. import corr_service as cs
+from ..tsstore import TsStore
 from .. import topology as topo_mod
 from ..semantics.dictionary import TB_DYNAMIC_ATTRIBUTES
 
@@ -41,6 +43,26 @@ class RulesReq(BaseModel):
     coverage_min_entities: int
     coord_max_km: float
     inactive_days: float
+
+
+class CorrReq(BaseModel):
+    series: list[str] | None = None        # 'entity_id:key' 목록
+    asset_id: str | None = None            # 또는 에셋 하위 전체
+    semantics: list[str] | None = None     # 의미로 거르기 (예: ['temperature'])
+    hours: float = 168
+    resolution: str = "10m"
+    method: str = "pearson"
+    difference: bool = False
+    remove_daily: bool = False
+
+
+class PairReq(BaseModel):
+    a: str
+    b: str
+    hours: float = 168
+    resolution: str = "10m"
+    difference: bool = False
+    remove_daily: bool = False
 
 
 class NamingDecisionReq(BaseModel):
@@ -157,6 +179,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         st["cycles"] = [dict(r) for r in conn.execute("SELECT * FROM sync_cycle ORDER BY id DESC LIMIT 5")]
         cfg = loads(st.pop("worker_config", None)) or {}   # 워커가 실제 적용 중인 설정
         st["worker_config"] = cfg
+        st["ts_store"] = TsStore(settings.ts_root).coverage()
+        st["ts_backlog"] = conn.execute(
+            "SELECT COUNT(*) FROM entity WHERE deleted_ms IS NULL AND profile_synced_ms IS NOT NULL"
+            " AND ts_synced_ms IS NULL").fetchone()[0]
         st["rate_max"] = cfg.get("rate_max")
         st["rate_windows"] = cfg.get("rate_windows", [])
         return st
@@ -787,6 +813,130 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         users.audit(conn, user["id"], user["login"], "EXPORT", f"consistency:{kind}")
         return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="thinglens-{kind}.csv"'})
+
+    # -- 시계열·상관 분석 (Phase 5) ------------------------------------------------
+    store = TsStore(settings.ts_root, settings.raw_retention_h)
+
+    def scope_ids(conn, user) -> set[str] | None:
+        sc = users.customer_scope(conn, user)
+        if sc is None:
+            return None
+        marks = ",".join("?" * len(sc)) or "''"
+        return {r[0] for r in conn.execute(f"SELECT id FROM entity WHERE owner_id IN ({marks})", sorted(sc))}
+
+    @app.get("/api/timeseries/series")
+    def ts_series(conn: Db, user: User):
+        """분석할 수 있는 시리즈 (수집된 숫자형 텔레메트리)."""
+        names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM entity")}
+        return [{k: c[k] for k in ("id", "entity_id", "name", "profile", "key", "semantic", "unit", "data_type",
+                                   "tier", "interval_s", "last_ms", "parent_id", "label")}
+                | {"parent": names.get(c["parent_id"])} for c in cs.series_catalog(conn, scope_ids(conn, user))]
+
+    def _select(conn, user, req) -> list[dict]:
+        cat = cs.series_catalog(conn, scope_ids(conn, user))
+        if req.series:
+            want = set(req.series)
+            cat = [c for c in cat if c["id"] in want]
+        elif req.asset_id:
+            t, _, _ = load_topology(conn, user)
+            if req.asset_id not in t.nodes:
+                raise HTTPException(404, "에셋을 찾을 수 없습니다")
+            sub = t.descendants(req.asset_id) | {req.asset_id}
+            cat = [c for c in cat if c["entity_id"] in sub]
+        else:
+            raise HTTPException(400, "series 또는 asset_id 를 지정하세요")
+        if req.semantics:
+            cat = [c for c in cat if c["semantic"] in set(req.semantics)]
+        if not cat:
+            raise HTTPException(400, "조건에 맞는 수집된 시리즈가 없습니다")
+        return cat
+
+    @app.post("/api/analysis/correlation")
+    def correlation(req: CorrReq, conn: Db, user: User):
+        cat = _select(conn, user, req)
+        try:
+            return cs.run_analysis(conn, store, cat, hours=req.hours, resolution=req.resolution, method=req.method,
+                                   difference=req.difference, remove_daily=req.remove_daily, tz=settings.timezone)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/analysis/pair")
+    def pair(req: PairReq, conn: Db, user: User):
+        cat = {c["id"]: c for c in cs.series_catalog(conn, scope_ids(conn, user))}
+        if req.a not in cat or req.b not in cat:
+            raise HTTPException(404, "시리즈를 찾을 수 없습니다")
+        if req.resolution not in cs.RESOLUTIONS:
+            raise HTTPException(400, "해상도 오류")
+        return cs.pair_detail(store, cat[req.a], cat[req.b], hours=req.hours, resolution=req.resolution,
+                              difference=req.difference, remove_daily=req.remove_daily, tz=settings.timezone)
+
+    @app.get("/api/analysis/events")
+    def corr_events(conn: Db, user: User, include_resolved: bool = False):
+        """[C] 상관 변화 이벤트."""
+        ids = scope_ids(conn, user)
+        names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM entity")}
+        sql = "SELECT * FROM corr_event" + ("" if include_resolved else " WHERE resolved_ms IS NULL") + " ORDER BY last_detected_ms DESC"
+        return [dict(r) | {"entity": names.get(r["entity_id"]), "parent": names.get(r["parent_id"]),
+                           "semantic_ko": SEMANTICS.get(r["semantic"], {}).get("ko", r["semantic"])}
+                for r in conn.execute(sql) if ids is None or r["entity_id"] in ids]
+
+    @app.get("/api/analysis/redundancy")
+    def redundancy(conn: Db, user: User):
+        return cs.redundant_pairs(conn, scope_ids(conn, user))
+
+    @app.get("/api/analysis/gaps")
+    def measurement_gaps(conn: Db, user: User):
+        return cs.gaps(conn, scope_ids(conn, user))
+
+    @app.get("/api/entities/{entity_id}/correlated")
+    def entity_correlated(entity_id: str, conn: Db, user: User):
+        """[A] 360° — 상관이 높은 주변 엔티티 Top 10 (최근 7일, 10분, 하루 주기 제거)."""
+        ids = scope_ids(conn, user)
+        if ids is not None and entity_id not in ids:
+            raise HTTPException(404, "엔티티를 찾을 수 없습니다")
+        return cs.correlated_with(conn, store, entity_id, ids, settings.timezone)
+
+    @app.get("/api/timeseries/export")
+    def ts_export(conn: Db, user: User, series: str, hours: float = 168, resolution: str = "10m", fmt: str = "csv"):
+        """[K] 분석용 데이터셋: 공통 시간 격자에 맞춘 넓은 표 (CSV 또는 Parquet). 값은 버킷 평균, 빈칸은 비워 둠."""
+        import io
+        from fastapi.responses import Response
+        cat = {c["id"]: c for c in cs.series_catalog(conn, scope_ids(conn, user))}
+        want = [s for s in series.split(",") if s in cat]
+        if not want:
+            raise HTTPException(400, "내보낼 시리즈가 없습니다")
+        if resolution not in cs.RESOLUTIONS:
+            raise HTTPException(400, "해상도 오류")
+        bucket = cs.RESOLUTIONS[resolution]
+        end = now_ms() // bucket * bucket
+        start = end - int(hours * 3_600_000)
+        if (end - start) // bucket > cs.MAX_POINTS:
+            raise HTTPException(400, "시점이 너무 많습니다. 기간을 줄이거나 해상도를 낮추세요")
+        loaded = cs._load(store, [cat[s] for s in want], start, end, bucket)
+        grid = list(range(start // bucket * bucket, end, bucket))
+        cols = {}
+        for s in loaded:
+            m = {int(t): float(v) for t, v in zip(s.ts, s.values)}
+            cols[s.label] = [m.get(t) for t in grid]
+        users.audit(conn, user["id"], user["login"], "EXPORT", "timeseries", {"series": len(want), "hours": hours,
+                                                                            "resolution": resolution, "fmt": fmt})
+        if fmt == "parquet":
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+            buf = io.BytesIO()
+            pq.write_table(pa.table({"ts": grid, **cols}), buf)
+            return Response(buf.getvalue(), media_type="application/octet-stream",
+                            headers={"Content-Disposition": 'attachment; filename="thinglens-timeseries.parquet"'})
+        import csv
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["ts", "time_utc", *cols])
+        from datetime import datetime, timezone
+        for i, t in enumerate(grid):
+            w.writerow([t, datetime.fromtimestamp(t / 1000, tz=timezone.utc).isoformat(),
+                        *("" if c[i] is None else round(c[i], 6) for c in cols.values())])
+        return Response("\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="thinglens-timeseries.csv"'})
 
     @app.get("/api/catalog/tiers")
     def tiers(conn: Db, user: User):

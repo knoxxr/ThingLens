@@ -185,6 +185,29 @@ MIGRATIONS = [
         proposed_key TEXT, proposed_unit TEXT, decided_by TEXT, decided_ms INTEGER
     );
     """,
+    # v7 — Phase 5: 시계열 수집 워터마크, 상관 기준선·변화 이벤트, 중복·공백
+    """
+    CREATE TABLE ts_watermark (
+        entity_id TEXT NOT NULL, key TEXT NOT NULL, last_ms INTEGER NOT NULL,   -- 이 시각(분 경계) 이전은 저장 완료
+        PRIMARY KEY (entity_id, key)
+    );
+    ALTER TABLE entity ADD COLUMN ts_synced_ms INTEGER;
+    CREATE TABLE corr_baseline (
+        pair_id TEXT PRIMARY KEY,               -- 'eidA:keyA|eidB:keyB' (정렬)
+        entity_a TEXT, key_a TEXT, entity_b TEXT, key_b TEXT, parent_id TEXT, semantic TEXT,
+        r_base REAL, r_now REAL, n_base INTEGER, n_now INTEGER,
+        residual REAL,                          -- 상수 차이 제거 후 차이의 표준편차 / 시리즈 표준편차 (중복 센서 판단)
+        lag_buckets INTEGER, computed_ms INTEGER
+    );
+    CREATE TABLE corr_event (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        entity_id TEXT NOT NULL, key TEXT, parent_id TEXT, semantic TEXT,
+        pattern TEXT NOT NULL,                  -- SINGLE(한 센서만 어긋남) | GROUP(묶음 전체 변화)
+        r_base REAL, r_now REAL, pairs INTEGER, message TEXT,
+        first_detected_ms INTEGER NOT NULL, last_detected_ms INTEGER NOT NULL, resolved_ms INTEGER
+    );
+    CREATE INDEX corr_event_open ON corr_event(entity_id, resolved_ms);
+    """,
 ]
 
 

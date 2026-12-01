@@ -53,6 +53,18 @@ class Settings:
     quality_interval_h: float = 24.0      # 품질 점검(최근 샘플 + 24시간 범위) 주기
     request_log_retention_d: float = 7.0
 
+    # 시계열 수집·상관 분석 (Phase 5)
+    ts_root: str = "data/ts"
+    backfill_days_high: float = 7.0       # 고빈도(<10초) 키 초기 백필
+    backfill_days_other: float = 30.0     # 나머지 키 초기 백필
+    raw_retention_h: float = 48.0         # 고빈도 키 원시값 보존 (지연 상관용), 0 이면 저장 안 함
+    ts_sync_interval_h: float = 6.0       # 증분 수집 주기
+    ts_requests_per_task: int = 40        # 작업 1개가 TB에 보내는 최대 요청 수 (넘으면 다음 작업으로 이어감)
+    corr_baseline_days: float = 14.0      # 상관 기준선 기간
+    corr_current_hours: float = 24.0      # 비교할 최근 기간
+    corr_baseline_min: float = 0.7        # 기준선 상관이 이 이상인 쌍만 감시
+    corr_drop: float = 0.4                # 기준선 대비 이만큼 떨어지면 '상관 깨짐'
+
     # 관계 구조 분석 (Phase 3)
     hierarchy_relations: list = field(default_factory=lambda: ["Contains"])
     max_hierarchy_depth: int = 6
@@ -87,6 +99,14 @@ class Settings:
         s.quality_interval_h = _env("THINGLENS_QUALITY_INTERVAL_H", s.quality_interval_h, float)
         s.session_ttl_h = _env("THINGLENS_SESSION_TTL_H", s.session_ttl_h, float)
         s.web_dir = _env("THINGLENS_WEB_DIR", s.web_dir)
+        s.ts_root = _env("THINGLENS_TS_ROOT", s.ts_root)
+        s.backfill_days_high = _env("THINGLENS_BACKFILL_DAYS_HIGH", s.backfill_days_high, float)
+        s.backfill_days_other = _env("THINGLENS_BACKFILL_DAYS_OTHER", s.backfill_days_other, float)
+        s.raw_retention_h = _env("THINGLENS_RAW_RETENTION_H", s.raw_retention_h, float)
+        s.ts_sync_interval_h = _env("THINGLENS_TS_SYNC_INTERVAL_H", s.ts_sync_interval_h, float)
+        s.ts_requests_per_task = _env("THINGLENS_TS_REQUESTS_PER_TASK", s.ts_requests_per_task, int)
+        s.corr_baseline_days = _env("THINGLENS_CORR_BASELINE_DAYS", s.corr_baseline_days, float)
+        s.corr_current_hours = _env("THINGLENS_CORR_CURRENT_HOURS", s.corr_current_hours, float)
         rels = _env("THINGLENS_HIERARCHY_RELATIONS")
         if rels:
             s.hierarchy_relations = [r.strip() for r in rels.split(",") if r.strip()]
