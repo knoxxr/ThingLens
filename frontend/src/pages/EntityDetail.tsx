@@ -38,6 +38,7 @@ export default function EntityDetail() {
             <h2>360° 요약</h2>
             <ul className="summary">{ov.data.summary.map((s, i) => <li key={i}>{s}</li>)}</ul>
             {ov.data.issues.length > 0 && <div style={{ marginTop: 8 }}>{ov.data.issues.map((i, k) => <div key={k}><SeverityLabel s={i.severity} /> {i.type_ko}</div>)}</div>}
+            {ov.data.consistency_issues.length > 0 && <ul className="summary" style={{ marginTop: 8 }}>{ov.data.consistency_issues.map((i, k) => <li key={k}><SeverityLabel s={i.severity} /> <b>{i.type_ko}</b> — {i.message}</li>)}</ul>}
             {ov.data.groups.length > 0 && <div className="sub" style={{ marginTop: 8 }}>엔티티 그룹: {ov.data.groups.join(", ")}</div>}
             <div className="sub" style={{ marginTop: 8 }}>상관이 높은 엔티티 Top 10 은 상관 분석 단계(Phase 5)에서 추가됩니다.</div>
           </div>

@@ -174,6 +174,17 @@ MIGRATIONS = [
     );
     CREATE INDEX entity_group_member_entity ON entity_group_member(entity_id);
     """,
+    # v6 — Phase 4: 화면에서 바꾸는 규칙 설정, 표준 키 이름 제안에 대한 사용자 결정
+    """
+    CREATE TABLE app_setting (
+        key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_by TEXT, updated_ms INTEGER
+    );
+    CREATE TABLE naming_decision (
+        proposal_id TEXT PRIMARY KEY,                -- 'TS:temperature' | 'ATTR:location'
+        status TEXT NOT NULL,                        -- ACCEPTED | DISMISSED
+        proposed_key TEXT, proposed_unit TEXT, decided_by TEXT, decided_ms INTEGER
+    );
+    """,
 ]
 
 

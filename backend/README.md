@@ -1,4 +1,4 @@
-# ThingLens 백엔드 (Phase 1–3)
+# ThingLens 백엔드 (Phase 1–4)
 
 ThingsBoard를 **저부하로 천천히** 읽어 로컬 DB(SQLite)에 메타데이터를 쌓고, REST API로 제공합니다.
 
@@ -56,6 +56,22 @@ ThingsBoard를 **저부하로 천천히** 읽어 로컬 DB(SQLite)에 메타데�
 
 모든 구조 분석은 사용자의 고객 범위 안 엔티티로만 그래프를 만들어 계산한다 (범위 밖으로 이어지는 관계는 보이지 않음).
 실제 TB 시드: 그래프 응답 8ms, 360° 응답 7ms (기준 2초), 누락 관계 시나리오(TS-X1·OLD-1) 검출.
+
+## Phase 4 구현 범위 — 속성 정합성 + [L] 표준 키 이름 제안
+
+| 기능 | 내용 | 코드 |
+|---|---|---|
+| 상위와 속성 불일치 | 검사 대상 키(기본 location·site·zone·building·floor·area)를 같은 키를 가진 가장 가까운 조상과 비교 (대소문자·공백 무시) | `consistency.py` |
+| 다른 에셋을 가리킴 | 속성 값이 자기 계층 밖 에셋 이름과 같음 → 관계나 속성 중 하나가 틀렸을 가능성 | `consistency.py` |
+| 키 누락 · 프로파일 템플릿 | 프로파일별 키 보유율, 기준(80%) 이상은 '필수' — 없는 엔티티를 표시. **같은 의미를 다른 이름으로 측정 중이면 누락이 아님** (이름 문제로 분리) | `consistency.py` |
+| 좌표 거리 이상·좌표 오류 | 상위 에셋과의 거리(기준 5km) 또는 형제 중앙값의 3배 초과, 범위 밖·(0,0) 좌표 | `consistency.py` |
+| 장기 미통신 | TB 비활성이고 최근 활동·데이터도 7일 넘게 없음 (REST·게이트웨이로 데이터가 오면 활성으로 봄) | `consistency.py` |
+| **[L] 표준 키 이름** | 같은 의미 텔레메트리 키·같은 이름의 변형 속성 키(대소문자·약어) → 가장 많이 쓰는 이름 제안. 사용자가 이름·단위를 고쳐 채택·보류, 변경 목록 CSV | `consistency.py`, `api/app.py` |
+| 규칙 설정 | 위 기준값과 검사 대상 키를 관리자가 화면에서 변경 (감사 기록) | `api/app.py` |
+| 내보내기 | 정합성 이슈 CSV, 채택한 키 이름 변경 목록 CSV (엑셀용 UTF-8 BOM, 감사 기록) | `api/app.py` |
+
+ThingLens 는 TB를 바꾸지 않는다 — 변경 목록을 내보내 사람이 검토 후 TB에서 적용 (Phase 6 [G]에서 TB 가져오기 형식으로 확장).
+실제 TB 시드 결과: TS-A5 의 location='Line-B'(Line-A 소속) 검출, 상속 불일치 오탐 0, TS-X1·OLD-1 의 location 누락 검출, temp·Temperature_C → temperature 제안.
 
 ### 변경 감지 지연 (저부하를 위한 절충)
 
@@ -118,7 +134,13 @@ export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PAS
 | GET | `/api/customers` | 로그인(범위 적용) | 고객 목록·소유 엔티티 수 |
 | GET | `/api/topology?rel_types=` | 로그인(범위 적용) | 관계 그래프(노드·간선), 구조 이슈, 통계 |
 | GET | `/api/topology/tree` | 로그인(범위 적용) | 계층 트리 + 계층 밖 엔티티 |
-| GET | `/api/entities/{id}/overview` | 로그인(범위 적용) | [A] 엔티티 360° |
+| GET | `/api/entities/{id}/overview` | 로그인(범위 적용) | [A] 엔티티 360° (정합성 이슈 포함) |
+| GET | `/api/consistency` | 로그인(범위 적용) | 속성 정합성 이슈·종류별 건수·현재 규칙 |
+| GET | `/api/consistency/templates` | 로그인(범위 적용) | 프로파일 템플릿 (키 보유율·필수 여부) |
+| GET/PUT | `/api/consistency/rules` | 변경은 ADMIN | 정합성 규칙 |
+| GET | `/api/naming/proposals` | 로그인(범위 적용) | 표준 키 이름 제안 + 결정 상태 |
+| POST | `/api/naming/decisions` | ADMIN·ANALYST | 채택(이름·단위 수정 가능)·보류·결정 취소 |
+| GET | `/api/consistency/export.csv?kind=issues\|renames` | 로그인(범위 적용) | CSV 내보내기 |
 | GET | `/api/changes?entity_id=&change_type=&since_ms=` | 로그인(범위 적용) | 변경 이력 |
 | GET | `/api/catalog/tiers` | 로그인(범위 적용) | 키 보고 주기 등급 분포 |
 | GET | `/api/catalog/keys?status=&semantic=&q=` | 로그인(범위 적용) | (프로파일, 키)별 데이터 종류·의미·단위·신뢰도·근거·품질 — 검토 대기 먼저 |
@@ -135,7 +157,7 @@ API 문서(자동): `http://<서버>:8000/docs`
 ## 테스트
 
 ```bash
-.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (67개)
+.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (75개)
 THINGLENS_IT_TB_URL=http://localhost:8080 .venv/bin/pytest -m integration -s   # 실제 테스트 TB (deploy/test-env + 시드)
 ```
 

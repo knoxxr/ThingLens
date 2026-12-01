@@ -133,4 +133,18 @@ export interface Overview {
   children_by_profile: Record<string, number>; descendants: number;
   subtree_quality: { avg: number | null; critical: number; warning: number }; subtree_issues: TopoIssue[]; issues: TopoIssue[];
   groups: string[]; semantics: string[]; missing_vs_siblings: string[]; correlation: null;
+  consistency_issues: ConsIssue[];
+}
+
+// -- Phase 4: 속성 정합성 + 표준 키 이름 ------------------------------------------------
+export interface ConsRules { inherit_keys: string[]; coverage_threshold: number; coverage_min_entities: number; coord_max_km: number; inactive_days: number }
+export interface ConsIssue { type: string; type_ko: string; severity: Severity; entity_id: string; entity_name: string; entity_type: string; profile: string | null; key: string | null; message: string; detail: Record<string, unknown> }
+export interface ConsResp { issues: ConsIssue[]; by_type: Record<string, number>; type_ko: Record<string, string>; rules: ConsRules }
+export interface TemplateRow { key: string; have: number; total: number; coverage: number; required: boolean }
+export interface TemplatesResp { rules: ConsRules; profiles: { profile: string; entities: number; keys: TemplateRow[] }[] }
+export interface NamingProposal {
+  id: string; kind: "TS" | "ATTR"; semantic: string | null; label: string; proposed_key: string; proposed_unit: string | null;
+  unit_mixed: boolean; status: "PROPOSED" | "ACCEPTED" | "DISMISSED"; decided_by: string | null;
+  variants: { key: string; entities: number; profiles: string[]; units?: string[]; scopes?: string[] }[];
+  renames: { entity_id: string; entity_name: string | null; from: string; to: string; scope?: string }[];
 }

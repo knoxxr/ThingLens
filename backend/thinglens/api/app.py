@@ -18,7 +18,9 @@ from ..scheduler import queue as q
 from ..semantics.dictionary import ATTRIBUTE_ROLES, SEMANTICS
 from ..semantics.infer import DATA_TYPE_KO
 from ..sync.analysis import analyze_entity
+from .. import consistency as cons
 from .. import topology as topo_mod
+from ..semantics.dictionary import TB_DYNAMIC_ATTRIBUTES
 
 
 class LoginReq(BaseModel):
@@ -31,6 +33,21 @@ class RuleReq(BaseModel):
     key: str
     semantic: str                   # SEMANTICS 의 id 또는 'unknown'(의미 없음 확정)
     unit: str | None = None
+
+
+class RulesReq(BaseModel):
+    inherit_keys: list[str]
+    coverage_threshold: float
+    coverage_min_entities: int
+    coord_max_km: float
+    inactive_days: float
+
+
+class NamingDecisionReq(BaseModel):
+    id: str
+    status: str                     # ACCEPTED | DISMISSED | PROPOSED(결정 취소)
+    proposed_key: str | None = None
+    proposed_unit: str | None = None
 
 
 class UserCreateReq(BaseModel):
@@ -612,7 +629,164 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "semantics": sorted(my_sems),
             "missing_vs_siblings": missing,
             "correlation": None,  # Phase 5 에서 '상관 높은 엔티티 Top 10' 제공
+            "consistency_issues": [_cissue_out(t, i) for i in compute_consistency(conn, user, t)[1]
+                                   if i.entity_id == entity_id],
         }
+
+    # -- 속성 정합성 + 표준 키 이름 (Phase 4) -------------------------------------------
+    def load_rules(conn) -> dict:
+        row = conn.execute("SELECT value_json FROM app_setting WHERE key='consistency_rules'").fetchone()
+        return {**cons.DEFAULT_RULES, **(loads(row["value_json"]) if row else {})}
+
+    def compute_consistency(conn, user, t=None):
+        if t is None:
+            t, _, _ = load_topology(conn, user)
+        rules = load_rules(conn)
+        ids = set(t.nodes)
+        attrs: dict[str, dict] = {}
+        keys_of: dict[str, set[str]] = {}
+        order = {"SERVER_SCOPE": 0, "SHARED_SCOPE": 1, "CLIENT_SCOPE": 2}
+        for r in sorted(conn.execute("SELECT entity_id, scope, key, value_json FROM attribute").fetchall(),
+                        key=lambda r: order.get(r["scope"], 9)):
+            if r["entity_id"] not in ids:
+                continue
+            attrs.setdefault(r["entity_id"], {}).setdefault(r["key"], loads(r["value_json"]))
+            if r["key"] not in TB_DYNAMIC_ATTRIBUTES:
+                keys_of.setdefault(r["entity_id"], set()).add(f'ATTR:{r["scope"]}.{r["key"]}')
+        for r in conn.execute("SELECT entity_id, key FROM ts_key"):
+            if r["entity_id"] in ids:
+                keys_of.setdefault(r["entity_id"], set()).add(f'TS:{r["key"]}')
+        members: dict[str, list[str]] = {}
+        for nid, n in t.nodes.items():
+            members.setdefault(f'{n["entity_type"]}:{n["profile"] or "(없음)"}', []).append(nid)
+        templates = cons.profile_templates(members, keys_of, rules["coverage_threshold"], rules["coverage_min_entities"])
+        last_data = {r["entity_id"]: r["m"] for r in conn.execute(
+            "SELECT entity_id, MAX(last_ts) m FROM key_profile GROUP BY entity_id")}
+        issues = (cons.inheritance_issues(t, attrs, rules["inherit_keys"])
+                  + cons.missing_key_issues(templates, members, keys_of, {i: n["name"] for i, n in t.nodes.items()},
+                                            {(r["entity_id"], r["key"]): r["semantic"] for r in conn.execute(
+                                                "SELECT entity_id, key, semantic FROM key_analysis WHERE source='TS'"
+                                                " AND status IN ('AUTO','CONFIRMED') AND semantic != 'unknown'")})
+                  + cons.coordinate_issues(t, attrs, rules["coord_max_km"])
+                  + cons.inactivity_issues({i: n for i, n in t.nodes.items() if n["entity_type"] == "DEVICE"},
+                                           attrs, last_data, now_ms(), rules["inactive_days"]))
+        return t, issues, templates, rules
+
+    def _cissue_out(t, i):
+        n = t.nodes[i.entity_id]
+        return {"type": i.type, "type_ko": cons.ISSUE_KO[i.type], "severity": i.severity, "entity_id": i.entity_id,
+                "entity_name": n["name"], "entity_type": n["entity_type"], "profile": n["profile"],
+                "key": i.key, "message": i.message, "detail": i.detail}
+
+    @app.get("/api/consistency")
+    def consistency(conn: Db, user: User):
+        t, issues, _, rules = compute_consistency(conn, user)
+        out = sorted((_cissue_out(t, i) for i in issues),
+                     key=lambda x: ({"critical": 0, "warning": 1, "info": 2}[x["severity"]], x["type"], x["entity_name"] or ""))
+        by_type: dict[str, int] = {}
+        for i in out:
+            by_type[i["type"]] = by_type.get(i["type"], 0) + 1
+        return {"issues": out, "by_type": by_type, "type_ko": cons.ISSUE_KO, "rules": rules}
+
+    @app.get("/api/consistency/templates")
+    def consistency_templates(conn: Db, user: User):
+        """프로파일 템플릿: 프로파일별 키 보유율 (기준 이상 = 필수)."""
+        t, _, templates, rules = compute_consistency(conn, user)
+        return {"rules": rules, "profiles": [{"profile": p, "entities": len([n for n in t.nodes.values()
+                                                                             if f'{n["entity_type"]}:{n["profile"] or "(없음)"}' == p]),
+                                              "keys": rows} for p, rows in sorted(templates.items())]}
+
+    @app.get("/api/consistency/rules")
+    def get_rules(conn: Db, user: User):
+        return load_rules(conn)
+
+    @app.put("/api/consistency/rules")
+    def put_rules(req: RulesReq, conn: Db, user: User):
+        require(user, "ADMIN")
+        if not (0.5 <= req.coverage_threshold <= 1.0) or req.coverage_min_entities < 2 or req.coord_max_km <= 0 \
+                or req.inactive_days <= 0:
+            raise HTTPException(400, "규칙 값이 범위를 벗어났습니다 (보유율 0.5~1, 최소 엔티티 2 이상, 거리·일수 0 초과)")
+        val = req.model_dump() | {"inherit_keys": [k.strip() for k in req.inherit_keys if k.strip()]}
+        conn.execute("INSERT INTO app_setting (key, value_json, updated_by, updated_ms) VALUES ('consistency_rules', ?, ?, ?)"
+                     " ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_by=excluded.updated_by,"
+                     " updated_ms=excluded.updated_ms", (json.dumps(val, ensure_ascii=False), user["login"], now_ms()))
+        users.audit(conn, user["id"], user["login"], "RULES_UPDATE", "consistency", val)
+        return val
+
+    def naming(conn, user):
+        where, args = scope_sql(conn, user)
+        ts_rows = [dict(r) for r in conn.execute(
+            "SELECT a.entity_id, e.profile, a.key, a.semantic, a.unit, a.status FROM key_analysis a"
+            f" JOIN entity e ON e.id=a.entity_id WHERE a.source='TS' AND e.deleted_ms IS NULL AND {where}", args)]
+        attr_rows = [dict(r) for r in conn.execute(
+            "SELECT a.entity_id, e.profile, a.scope, a.key FROM attribute a JOIN entity e ON e.id=a.entity_id"
+            f" WHERE e.deleted_ms IS NULL AND {where}", args) if r["key"] not in TB_DYNAMIC_ATTRIBUTES]
+        props = cons.naming_proposals(ts_rows, attr_rows)
+        dec = {r["proposal_id"]: dict(r) for r in conn.execute("SELECT * FROM naming_decision")}
+        names = {r["id"]: r["name"] for r in conn.execute("SELECT id, name FROM entity")}
+        for p in props:
+            d = dec.get(p["id"])
+            p["status"] = d["status"] if d else "PROPOSED"
+            if d and d["proposed_key"]:
+                p["proposed_key"] = d["proposed_key"]
+                p["renames"] = cons.renames_for(p["members"], d["proposed_key"])
+            if d and d["proposed_unit"]:
+                p["proposed_unit"] = d["proposed_unit"]
+            p["decided_by"] = d["decided_by"] if d else None
+            for r in p["renames"]:
+                r["entity_name"] = names.get(r["entity_id"])
+            p.pop("members", None)
+        return props
+
+    @app.get("/api/naming/proposals")
+    def naming_proposals(conn: Db, user: User):
+        return naming(conn, user)
+
+    @app.post("/api/naming/decisions")
+    def naming_decision(req: NamingDecisionReq, conn: Db, user: User):
+        require(user, "ADMIN", "ANALYST")
+        if req.status not in ("ACCEPTED", "DISMISSED", "PROPOSED"):
+            raise HTTPException(400, "status 는 ACCEPTED / DISMISSED / PROPOSED")
+        if req.status == "PROPOSED":
+            conn.execute("DELETE FROM naming_decision WHERE proposal_id=?", (req.id,))
+        else:
+            conn.execute("INSERT INTO naming_decision (proposal_id, status, proposed_key, proposed_unit, decided_by,"
+                         " decided_ms) VALUES (?,?,?,?,?,?) ON CONFLICT(proposal_id) DO UPDATE SET status=excluded.status,"
+                         " proposed_key=excluded.proposed_key, proposed_unit=excluded.proposed_unit,"
+                         " decided_by=excluded.decided_by, decided_ms=excluded.decided_ms",
+                         (req.id, req.status, (req.proposed_key or "").strip() or None,
+                          (req.proposed_unit or "").strip() or None, user["login"], now_ms()))
+        users.audit(conn, user["id"], user["login"], "NAMING_DECISION", req.id,
+                    {"status": req.status, "proposed_key": req.proposed_key})
+        return {"ok": True}
+
+    @app.get("/api/consistency/export.csv")
+    def export_csv(conn: Db, user: User, kind: str = "issues"):
+        """정합성 이슈 목록 또는 채택한 키 이름 변경 목록 CSV (엑셀용 UTF-8 BOM)."""
+        import csv
+        import io
+        from fastapi.responses import Response
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        if kind == "issues":
+            t, issues, _, _ = compute_consistency(conn, user)
+            w.writerow(["심각도", "종류", "엔티티", "엔티티 ID", "프로파일", "키", "내용"])
+            for i in issues:
+                n = t.nodes[i.entity_id]
+                w.writerow([i.severity, cons.ISSUE_KO[i.type], n["name"], i.entity_id, n["profile"], i.key or "", i.message])
+        elif kind == "renames":
+            w.writerow(["엔티티", "엔티티 ID", "구분", "범위", "현재 키", "표준 키", "표준 단위"])
+            for p in naming(conn, user):
+                if p["status"] != "ACCEPTED":
+                    continue
+                for r in p["renames"]:
+                    w.writerow([r.get("entity_name"), r["entity_id"], "텔레메트리" if p["kind"] == "TS" else "속성",
+                                r.get("scope", ""), r["from"], r["to"], p["proposed_unit"] or ""])
+        else:
+            raise HTTPException(400, "kind 는 issues 또는 renames")
+        users.audit(conn, user["id"], user["login"], "EXPORT", f"consistency:{kind}")
+        return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="thinglens-{kind}.csv"'})
 
     @app.get("/api/catalog/tiers")
     def tiers(conn: Db, user: User):

@@ -168,3 +168,33 @@ def test_phase3_topology_against_real_tb(tmp_path, settings):
     assert any("고정" in s for s in o4["summary"])                    # 값 고정 품질 문제가 요약에 포함
     print(f"\n그래프 응답 {took * 1000:.0f}ms, 360° 응답 {took360 * 1000:.0f}ms, 이슈 {len(t['issues'])}건")
     assert took360 < 2.0
+
+
+def test_phase4_consistency_against_real_tb(tmp_path, settings):
+    from fastapi.testclient import TestClient
+    from thinglens.api.app import create_app
+    from thinglens.auth.users import create_user
+    settings.tb_url = TB_URL
+    settings.tb_username = os.environ.get("THINGLENS_IT_TB_USER", "tenant@thingsboard.org")
+    settings.tb_password = os.environ.get("THINGLENS_IT_TB_PASSWORD", "tenant")
+    settings.rate_max = 10.0
+    settings.page_size = 100
+    settings.db_path = str(tmp_path / "it4.db")
+    conn = connect(settings.db_path)
+    build_worker(conn, settings).run_until_idle()
+    _assert_cycle_done(conn)
+    create_user(conn, "admin", "admin-pass-1", "ADMIN")
+    api = TestClient(create_app(settings))
+    h = {"Authorization": "Bearer " + api.post("/api/auth/login", json={"login": "admin", "password": "admin-pass-1"}).json()["token"]}
+    c = api.get("/api/consistency", headers=h).json()
+    got = {(i["type"], i["entity_name"], i["key"]) for i in c["issues"]}
+    print("\n정합성 이슈:", c["by_type"])
+    assert ("POINTS_ELSEWHERE", "TS-A5", "location") in got            # 시드 '속성 불일치' 시나리오
+    assert {("MISSING_KEY", "TS-X1", "SERVER_SCOPE.location"), ("MISSING_KEY", "OLD-1", "SERVER_SCOPE.location")} <= got
+    assert not [g for g in got if g[0] in ("POINTS_ELSEWHERE", "INHERIT_MISMATCH") and g[1] != "TS-A5"]  # 오탐 없음
+    assert not [g for g in got if g[0] == "MISSING_KEY" and g[1] in ("TS-A2", "TS-A3")]  # 이름만 다른 온도 키는 누락 아님
+    inactive = {g[1] for g in got if g[0] == "INACTIVE"}
+    assert "OLD-1" in inactive and "TS-A1" not in inactive                # 최근 데이터가 있으면 활성
+    props = {p["id"]: p for p in api.get("/api/naming/proposals", headers=h).json()}
+    t = props["TS:temperature"]
+    assert t["proposed_key"] == "temperature" and {r["from"] for r in t["renames"]} == {"temp", "Temperature_C"}
