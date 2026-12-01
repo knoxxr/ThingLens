@@ -60,6 +60,7 @@ export interface SchedulerStatus {
   requests_15m: { count: number; per_sec: number; p50_ms: number | null; p95_ms: number | null; load_errors: number };
   queue: Record<string, Record<string, number>>; pending: number; cycles: Cycle[];
   rate_max: number | null; rate_windows: { name: string; days: string; start: string; end: string; factor: number }[];
+  ts_store?: { series_1m: number; series_raw: number; bytes: number }; ts_backlog?: number;
 }
 export interface MetricBucket { ts_ms: number; requests: number; p95_ms: number | null; load_errors: number }
 
@@ -148,3 +149,37 @@ export interface NamingProposal {
   variants: { key: string; entities: number; profiles: string[]; units?: string[]; scopes?: string[] }[];
   renames: { entity_id: string; entity_name: string | null; from: string; to: string; scope?: string }[];
 }
+
+// -- Phase 5: 시계열·상관 분석 -------------------------------------------------------
+export interface SeriesInfo {
+  id: string; entity_id: string; name: string; profile: string | null; key: string; semantic: string; unit: string | null;
+  data_type: string; tier: Tier | null; interval_s: number | null; last_ms: number | null; parent_id: string | null;
+  parent: string | null; label: string;
+}
+export interface TopPair {
+  a: string; b: string; a_label: string; b_label: string; r: number; p: number; q: number; n: number; n_eff: number;
+  significant: boolean; lag_buckets: number; lag_seconds: number; r_at_lag: number | null; same_parent: boolean;
+}
+export interface CorrResp {
+  window: { start: number; end: number; bucket_ms: number; points: number };
+  options: { method: string; difference: boolean; remove_daily: boolean; resolution: string };
+  series: { id: string; label: string; entity_id: string; key: string; semantic: string; unit: string | null; kind: string }[];
+  order: number[]; matrix: (number | null)[][]; excluded: { id: string; label: string; reason: string }[];
+  top_pairs: TopPair[]; significant_pairs: number; total_pairs: number;
+  sibling_deviation: { id: string; label: string; semantic: string; r_with_group: number; group_median_r: number; message: string }[];
+}
+export interface PairResp {
+  error?: string; labels: string[]; bucket_ms: number; ts: number[]; z: (number | null)[][];
+  lag_buckets: number; lag_seconds: number; r_at_lag: number | null; lag_curve: { lag: number; r: number | null }[];
+}
+export interface CorrEvent {
+  id: number; entity_id: string; entity: string | null; key: string | null; parent_id: string; parent: string | null;
+  semantic: string; semantic_ko: string; pattern: "SINGLE" | "GROUP"; r_base: number; r_now: number; pairs: number;
+  message: string; first_detected_ms: number; last_detected_ms: number; resolved_ms: number | null;
+}
+export interface RedundantPair {
+  a: string; a_id: string; key_a: string; b: string; b_id: string; key_b: string; semantic: string;
+  residual: number; r_base: number; parent: string | null; message: string;
+}
+export interface GapRow { entity_id: string; entity: string; entity_type: string; profile: string | null; parent: string; semantic: string; message: string }
+export interface Correlated { mine: string; entity_id: string; entity: string; key: string; semantic: string; r: number; n: number }

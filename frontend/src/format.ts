@@ -64,7 +64,24 @@ export const TASK_LABEL: Record<string, string> = {
   FINISH_CYCLE: "주기 마무리",
   QUALITY_CHECK: "일일 품질 점검",
   ANALYZE_ALL: "전체 재분석",
+  TS_SYNC: "시계열 수집",
+  CORR_CHECK: "상관 점검",
 };
+
+export function fmtBytes(n: number | null | undefined): string {
+  if (n == null) return "-";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v < 10 && i ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
+}
+
+export function fmtLag(sec: number): string {
+  if (sec === 0) return "지연 없음";
+  const a = Math.abs(sec);
+  const t = a < 60 ? `${a}초` : a < 3600 ? `${Math.round(a / 60)}분` : `${(a / 3600).toFixed(1)}시간`;
+  return `${t} ${sec > 0 ? "뒤따름" : "앞섬"}`;
+}
 
 export function fmtChangeValue(v: unknown, n = 40): string {
   if (v && typeof v === "object" && "to_id" in (v as Record<string, unknown>)) {

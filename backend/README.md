@@ -1,4 +1,4 @@
-# ThingLens 백엔드 (Phase 1–4)
+# ThingLens 백엔드 (Phase 1–5)
 
 ThingsBoard를 **저부하로 천천히** 읽어 로컬 DB(SQLite)에 메타데이터를 쌓고, REST API로 제공합니다.
 
@@ -73,6 +73,21 @@ ThingsBoard를 **저부하로 천천히** 읽어 로컬 DB(SQLite)에 메타데�
 ThingLens 는 TB를 바꾸지 않는다 — 변경 목록을 내보내 사람이 검토 후 TB에서 적용 (Phase 6 [G]에서 TB 가져오기 형식으로 확장).
 실제 TB 시드 결과: TS-A5 의 location='Line-B'(Line-A 소속) 검출, 상속 불일치 오탐 0, TS-X1·OLD-1 의 location 누락 검출, temp·Temperature_C → temperature 제안.
 
+## Phase 5 구현 범위 — 텔레메트리 상관 + [C] 상관 변화 + [F] 중복·공백 + [K] 데이터셋
+
+| 기능 | 내용 | 코드 |
+|---|---|---|
+| 시계열 캐시 | 1분 집계(합·최소·최대·개수·마지막 값) Parquet `ts/1m/<엔티티>/<키>/<YYYYMM>.parquet`, 1초 키는 원시값도 48시간 보관 (`ts/raw/`). 조회는 DuckDB(개수 가중 평균) | `tsstore.py` |
+| 증분 수집 | 키별 워터마크(분 경계)부터 오래된 순(ASC)으로 요청, 응답이 상한에 닿으면 마지막 분 경계부터 이어서. 작업당 요청 예산을 넘으면 이어받기 작업을 큐에 넣음 (낮은 우선순위) | `sync/timeseries.py` |
+| 상관 분석 | 공통 격자 정렬(불규칙 키는 직전 값 유지, 짧은 결측 보간, 누적 카운터는 증가량), 피어슨·스피어먼, 하루 주기 제거·차분, 차분 기준 유의성 + BH 보정, 차분 기준 지연 상관, 계층 군집 순서, 형제 이탈 | `correlation.py`, `corr_service.py` |
+| [C] 상관 변화 | 하루 1회(주기 마무리 후). 같은 상위·같은 의미 시리즈 쌍마다 평소 상관(기준 기간 하루별 상관의 중앙값) ≥0.7 인데 최근 24시간에 0.4 이상 떨어지면 깨짐. 한 센서 대부분 쌍이 깨지면 단독 이탈, 묶음 대부분이면 묶음 변화. 다시 붙으면 자동 해소 | `corr_service.py` |
+| [F] 중복·공백 | 중복: 1분 값 기준 잔차 비율 ≤5% (10분 평균은 잡음을 가려 같은 공간 센서가 모두 같아 보임). 공백: 같은 상위·같은 프로파일 형제 60% 이상이 측정하는 의미가 없음 | `corr_service.py` |
+| [K] 데이터셋 | 선택 시리즈를 공통 격자 넓은 표로 CSV(엑셀용 BOM)·Parquet 내보내기, 감사 기록 | `api/app.py` |
+| [A] 360° Top 10 | 같은 상위 아래 시리즈 중 최근 7일(10분, 하루 주기 제거) 상관이 큰 것 | `corr_service.py` |
+
+배터리·신호 세기·좌표·가동 시간 같은 **장치 상태 값**은 상관 변화·중복·360°·에셋 단위 분석 기본값에서 뺍니다 (모든 센서가 비슷하게 줄어 상관 상위를 덮음). 직접 고르면 분석할 수 있습니다.
+분석은 모두 로컬 캐시로 하며 TB에 요청하지 않습니다. 실제 TB 시드 결과: TS-A3 단독 이탈 검출(평소 0.86 → 최근 0.34), PUMP-A1 p1_out 5초 지연(1초 해상도), 중복 TS-A1·TS-A5, TS-A5 배터리 공백.
+
 ### 변경 감지 지연 (저부하를 위한 절충)
 
 | 변경 종류 | 감지 시점 |
@@ -116,6 +131,12 @@ export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PAS
 | `THINGLENS_WEB_DIR` | - | 빌드된 웹 화면 경로 (`frontend/dist`). 지정 시 `/` 에서 화면 제공 |
 | `THINGLENS_HIERARCHY_RELATIONS` | Contains | 계층으로 볼 관계 유형 (쉼표 구분) |
 | `THINGLENS_MAX_HIERARCHY_DEPTH` | 6 | 이보다 깊으면 '과도한 깊이' 참고 이슈 |
+| `THINGLENS_TS_ROOT` | data/ts | 시계열 캐시 디렉터리 (무기한 보존 — 용량은 계획서 §3.7) |
+| `THINGLENS_BACKFILL_DAYS_HIGH` / `_OTHER` | 7 / 30 | 처음 수집할 때 과거 기간 (1초 키 / 나머지) |
+| `THINGLENS_RAW_RETENTION_H` | 48 | 1초 키 원시값 보존 시간 (0 = 저장 안 함) |
+| `THINGLENS_TS_SYNC_INTERVAL_H` | 6 | 시계열 증분 수집 주기 |
+| `THINGLENS_TS_REQUESTS_PER_TASK` | 40 | 작업 1개가 TB에 보내는 최대 요청 수 |
+| `THINGLENS_CORR_BASELINE_DAYS` / `_CURRENT_HOURS` | 14 / 24 | 상관 변화: 기준 기간 / 비교할 최근 기간 |
 
 수집 관련 설정은 **워커(`thinglens scheduler`) 프로세스의 환경변수**가 기준입니다. 워커가 실제 적용 중인 값을 DB에 기록하고, 화면은 그 값을 보여줍니다.
 
@@ -149,6 +170,13 @@ export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PAS
 | GET/POST/DELETE | `/api/catalog/rules` | 확정은 ADMIN·ANALYST | 의미 확정·취소 (감사 기록, 즉시 재분석) |
 | GET | `/api/quality/summary` | 로그인(범위 적용) | 평균 점수·분포·항목별 미해결 건수·점수 낮은 엔티티 |
 | GET | `/api/quality/findings?severity=&check=&entity_id=` | 로그인(범위 적용) | 품질 문제 목록 |
+| GET | `/api/timeseries/series` | 로그인(범위 적용) | 분석할 수 있는 시리즈 (수집된 숫자형 텔레메트리) |
+| POST | `/api/analysis/correlation` | 로그인(범위 적용) | 상관 행렬: `series` 또는 `asset_id`(+`semantics`), `hours`, `resolution`(1s·10s·1m·10m·1h), `method`, `difference`, `remove_daily` |
+| POST | `/api/analysis/pair` | 로그인(범위 적용) | 두 시리즈 비교: 표준화 값, 지연 곡선 |
+| GET | `/api/analysis/events?include_resolved=` | 로그인(범위 적용) | [C] 상관 변화 이벤트 |
+| GET | `/api/analysis/redundancy`, `/api/analysis/gaps` | 로그인(범위 적용) | [F] 중복 센서, 측정 공백 |
+| GET | `/api/entities/{id}/correlated` | 로그인(범위 적용) | [A] 360° 상관 Top 10 |
+| GET | `/api/timeseries/export?series=&hours=&resolution=&fmt=csv\|parquet` | 로그인(범위 적용) | [K] 데이터셋 (감사 기록) |
 | GET/POST | `/api/users` | ADMIN | 사용자 관리 |
 | GET | `/api/audit` | ADMIN | 감사 로그 |
 
@@ -157,7 +185,7 @@ API 문서(자동): `http://<서버>:8000/docs`
 ## 테스트
 
 ```bash
-.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (75개)
+.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (80개)
 THINGLENS_IT_TB_URL=http://localhost:8080 .venv/bin/pytest -m integration -s   # 실제 테스트 TB (deploy/test-env + 시드)
 ```
 
@@ -165,3 +193,4 @@ THINGLENS_IT_TB_URL=http://localhost:8080 .venv/bin/pytest -m integration -s   #
 - 엔티티 25개 전체 주기 14.5초 (10 req/s), 요청 139건, 부하 오류 0
 - 1초 키·불규칙 키·비활성 키·이름 변형 키 등급, 관계, 속성 모두 정답과 일치
 - 스케줄러·API 별도 프로세스로 실행, TB에서 라벨·속성·관계를 바꾼 뒤 '지금 동기화' → 3건 모두 변경 이력에 기록
+- Phase 5: 엔티티 13개 7일치(1초 키 6시간 포함) 수집+상관 점검 약 20초 (20 req/s 시험값), 시드 시나리오(상관 붕괴·5초 지연·중복·공백) 모두 검출, 오탐 0

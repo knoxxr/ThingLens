@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { api, type CatalogMeta, type Change, type EntityDetail as Detail, type Overview } from "../api";
+import { api, type CatalogMeta, type Change, type Correlated, type EntityDetail as Detail, type Overview } from "../api";
 import { ChangeLabel, Confidence, ErrorBox, Loading, ScoreBadge, SemStatusBadge, SeverityLabel, TierBadge } from "../components/bits";
 import { fmtAgo, fmtChangeValue, fmtInterval, fmtTime, short } from "../format";
 
@@ -40,7 +40,7 @@ export default function EntityDetail() {
             {ov.data.issues.length > 0 && <div style={{ marginTop: 8 }}>{ov.data.issues.map((i, k) => <div key={k}><SeverityLabel s={i.severity} /> {i.type_ko}</div>)}</div>}
             {ov.data.consistency_issues.length > 0 && <ul className="summary" style={{ marginTop: 8 }}>{ov.data.consistency_issues.map((i, k) => <li key={k}><SeverityLabel s={i.severity} /> <b>{i.type_ko}</b> — {i.message}</li>)}</ul>}
             {ov.data.groups.length > 0 && <div className="sub" style={{ marginTop: 8 }}>엔티티 그룹: {ov.data.groups.join(", ")}</div>}
-            <div className="sub" style={{ marginTop: 8 }}>상관이 높은 엔티티 Top 10 은 상관 분석 단계(Phase 5)에서 추가됩니다.</div>
+            <CorrelatedTop id={e.id} />
           </div>
           {e.entity_type === "ASSET" && ov.data.descendants > 0 ? (
             <div className="card">
@@ -162,5 +162,28 @@ export default function EntityDetail() {
         </div>
       </div>
     </>
+  );
+}
+
+function CorrelatedTop({ id }: { id: string }) {
+  const q = useQuery({ queryKey: ["correlated", id], queryFn: () => api<Correlated[]>(`/api/entities/${id}/correlated`) });
+  return (
+    <div style={{ marginTop: 12 }}>
+      <div style={{ fontWeight: 600, marginBottom: 4 }}>함께 움직이는 주변 시리즈 Top 10 <span className="sub">· 최근 7일, 하루 주기 제거</span></div>
+      {q.isLoading && <div className="sub">계산 중…</div>}
+      {q.data && !q.data.length && <div className="sub">아직 비교할 시계열이 충분하지 않습니다 (수집 후 6시간 이상 필요).</div>}
+      {!!q.data?.length && (
+        <table>
+          <thead><tr><th>이 엔티티</th><th>상대</th><th className="num">r</th></tr></thead>
+          <tbody>{q.data.map((c) => (
+            <tr key={c.mine + c.entity_id + c.key}>
+              <td className="mono">{c.mine}</td>
+              <td><Link to={`/entities/${c.entity_id}`}>{c.entity}</Link> <span className="sub mono">{c.key}</span></td>
+              <td className="num">{c.r.toFixed(2)}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+      )}
+    </div>
   );
 }

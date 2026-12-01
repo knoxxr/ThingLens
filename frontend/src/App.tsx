@@ -4,6 +4,7 @@ import { Navigate, NavLink, Route, Routes } from "react-router-dom";
 import { api, getToken, setToken, type User } from "./api";
 import { ROLE_LABEL } from "./format";
 import Admin from "./pages/Admin";
+import Analysis from "./pages/Analysis";
 import Catalog from "./pages/Catalog";
 import Consistency from "./pages/Consistency";
 import Quality from "./pages/Quality";
@@ -48,6 +49,7 @@ export default function App() {
         <NavLink to="/catalog">데이터 카탈로그</NavLink>
         <NavLink to="/quality">데이터 품질</NavLink>
         <NavLink to="/consistency">속성 정합성</NavLink>
+        <NavLink to="/analysis">상관 분석</NavLink>
         <NavLink to="/changes">변경 이력</NavLink>
         {user.role === "ADMIN" && <NavLink to="/admin">사용자·감사</NavLink>}
         <div className="spacer" />
@@ -67,6 +69,7 @@ export default function App() {
           <Route path="/topology" element={<Suspense fallback={<div className="empty">불러오는 중…</div>}><Topology /></Suspense>} />
           <Route path="/quality" element={<Quality />} />
           <Route path="/consistency" element={<Consistency user={user} />} />
+          <Route path="/analysis" element={<Analysis />} />
           {user.role === "ADMIN" && <Route path="/admin" element={<Admin />} />}
           <Route path="*" element={<div className="empty">페이지를 찾을 수 없습니다.</div>} />
         </Routes>

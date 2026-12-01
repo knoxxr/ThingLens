@@ -847,6 +847,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "series 또는 asset_id 를 지정하세요")
         if req.semantics:
             cat = [c for c in cat if c["semantic"] in set(req.semantics)]
+        elif req.asset_id:  # 의미를 안 고르면 장치 상태 값(배터리·신호 등)은 뺀다 — 서로 같은 모양이라 상관 상위를 덮음
+            cat = [c for c in cat if c["semantic"] not in cs.DEVICE_HEALTH]
         if not cat:
             raise HTTPException(400, "조건에 맞는 수집된 시리즈가 없습니다")
         return cat

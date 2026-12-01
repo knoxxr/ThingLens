@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api, type MetricBucket, type SchedulerStatus, type User } from "../api";
 import { ErrorBox, Loading, Status, Tile } from "../components/bits";
 import { MinuteChart } from "../components/MinuteChart";
-import { fmtAgo, fmtTime, TASK_LABEL } from "../format";
+import { fmtAgo, fmtBytes, fmtTime, TASK_LABEL } from "../format";
 
 const RANGES = [{ m: 60, label: "1시간" }, { m: 360, label: "6시간" }, { m: 1440, label: "24시간" }];
 
@@ -69,6 +69,8 @@ export default function Scheduler({ user }: { user: User }) {
         <Tile label="TB 응답 지연 (15분)" value={r15.p95_ms != null ? `${r15.p95_ms} ms` : "-"} hint={`p95 · 중앙값 ${r15.p50_ms ?? "-"} ms`} />
         <Tile label="부하 오류 (15분)" value={r15.load_errors ? <Status kind="critical">{r15.load_errors}건</Status> : <Status kind="good">0건</Status>} hint="429 · 5xx · 연결 실패" />
         <Tile label="대기 작업" value={s.pending.toLocaleString()} hint={running ? `주기 #${running.id} 진행 중` : "진행 중인 주기 없음"} />
+        <Tile label="시계열 캐시" value={fmtBytes(s.ts_store?.bytes)}
+              hint={`1분 집계 ${s.ts_store?.series_1m ?? 0}개 · 1초 원본 ${s.ts_store?.series_raw ?? 0}개 · 수집 대기 엔티티 ${s.ts_backlog ?? 0}`} />
       </div>
 
       <div className="filters" role="group" aria-label="기간">
