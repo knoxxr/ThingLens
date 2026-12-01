@@ -75,11 +75,32 @@ def envelope_span(interval_s: float | None, max_span_ms: int) -> int:
     return int(min(max_span_ms, max(HOUR_MS, ENVELOPE_MAX_POINTS * interval_s * 1000)))
 
 
-def fetch_envelopes(adapter, ent, key_interval: dict[str, float | None], max_span_ms: int) -> dict[str, dict]:
-    """숫자 키의 MIN·MAX·COUNT — 구간 1개짜리 집계."""
+def cached_envelope(cache, entity_id: str, key: str, interval_s: float | None, max_span_ms: int) -> dict | None:
+    """로컬 시계열 캐시로 범위(MIN·MAX·COUNT)를 계산 — TB 요청 없음.
+    캐시가 창 전체를 덮고(첫 값이 창 시작 근처) 최근까지 수집돼 있을 때만 쓴다. 아니면 None (TB에 요청).
+    TB 비용 제한(원시값 1만 개) 없이 창 전체를 볼 수 있어, 1초 키도 24시간·7일 범위로 점검한다."""
+    store, watermarks, max_lag_ms = cache
+    wm, t = watermarks.get(key), now_ms()
+    if wm is None or wm < t - max_lag_ms:
+        return None
+    start = t - max_span_ms
+    e = store.envelope(entity_id, key, start, wm)
+    if e is None or e["first_ts"] > start + max(2 * (interval_s or 60) * 1000, 2 * 60_000):
+        return None
+    return {"start": start, "end": wm, "min": e["min"], "max": e["max"], "count": e["count"], "source": "cache"}
+
+
+def fetch_envelopes(adapter, ent, key_interval: dict[str, float | None], max_span_ms: int,
+                    cache=None) -> dict[str, dict]:
+    """숫자 키의 MIN·MAX·COUNT — 로컬 캐시로 가능하면 캐시, 아니면 TB에 구간 1개짜리 집계."""
     out: dict[str, dict] = {}
     groups: dict[int, list[str]] = defaultdict(list)
     for k, iv in key_interval.items():
+        if cache is not None:
+            e = cached_envelope(cache, ent["id"], k, iv, max_span_ms)
+            if e is not None:
+                out[k] = e
+                continue
         groups[envelope_span(iv, max_span_ms)].append(k)
     end = now_ms()
     for span, ks in groups.items():
@@ -87,8 +108,9 @@ def fetch_envelopes(adapter, ent, key_interval: dict[str, float | None], max_spa
             batch = ks[i:i + KEYS_PER_AGG_REQ]
             for k in batch:
                 out[k] = {"start": end - span, "end": end, "min": None, "max": None, "count": None}
+            rows = sum(span / (max(key_interval[k] or 60, 0.001) * 1000) for k in batch)  # TB가 읽는 행 수 (추정)
             for agg in ("MIN", "MAX", "COUNT"):
-                data = adapter.ts_agg(ent["entity_type"], ent["id"], batch, end - span, end, agg)
+                data = adapter.ts_agg(ent["entity_type"], ent["id"], batch, end - span, end, agg, expected_points=rows)
                 for k in batch:
                     pts = data.get(k) or []
                     if pts:

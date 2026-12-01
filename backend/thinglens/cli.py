@@ -57,6 +57,12 @@ def main(argv=None) -> int:
         if not s.tb_username or not s.tb_password:
             print("TB_USERNAME / TB_PASSWORD 환경변수를 설정하세요", file=sys.stderr)
             return 1
+        from .scheduler.worker import WorkerLockError, acquire_worker_lock
+        try:
+            lock = acquire_worker_lock(s.db_path)  # noqa: F841 — 프로세스가 끝날 때까지 유지
+        except WorkerLockError as e:
+            print(e, file=sys.stderr)
+            return 1
         conn = connect(s.db_path)
         w = build_worker(conn, s)
         if args.cmd == "sync-once":

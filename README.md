@@ -7,6 +7,7 @@ ThingsBoard에 부하를 주지 않도록 백그라운드에서 천천히 수집
 - 사전 진단 스크립트·테스트 환경 (Phase 0): [tools/README.md](tools/README.md)
 - 백엔드 (Phase 1–5): [backend/README.md](backend/README.md)
 - 웹 화면 (Phase 1–5): [frontend/README.md](frontend/README.md)
+- ThingsBoard 부하 검토: [docs/tb-load-review.md](docs/tb-load-review.md)
 - 데이터셋 예제 노트북: [notebooks/thinglens_example.ipynb](notebooks/thinglens_example.ipynb)
 
 ## 현재 단계

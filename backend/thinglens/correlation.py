@@ -97,14 +97,21 @@ def _interp_short(v: np.ndarray, max_gap: int) -> np.ndarray:
 
 
 def transform(mat: np.ndarray, grid: np.ndarray, *, difference: bool = False, remove_daily: bool = False,
-              tz_offset_ms: int = 9 * 3_600_000) -> np.ndarray:
+              tz_offset_ms: int = 9 * 3_600_000, profile_mask: np.ndarray | None = None) -> np.ndarray:
+    """remove_daily: 시간대(시)별 평균을 뺀다. profile_mask 를 주면 그 열(예: 기준 기간)로만 평균을 구해
+    전체에 적용 — 최근 구간의 이상한 움직임이 '평소 하루 패턴'에 섞이지 않게."""
     m = mat.copy()
     if remove_daily and m.size:
         hour = ((grid + tz_offset_ms) // 3_600_000) % 24
         for h in range(24):
             sel = hour == h
+            ref = sel & profile_mask if profile_mask is not None else sel
+            if not ref.any():
+                ref = sel
             if sel.any():
-                m[:, sel] -= np.nanmean(m[:, sel], axis=1, keepdims=True)
+                with np.errstate(all="ignore"):
+                    mean = np.nanmean(mat[:, ref], axis=1, keepdims=True)
+                m[:, sel] -= np.nan_to_num(mean)
     if difference and m.size:
         m = np.diff(m, axis=1, prepend=np.nan)
     return m

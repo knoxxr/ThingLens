@@ -235,7 +235,7 @@ def test_phase5_timeseries_and_correlation_against_real_tb(tmp_path, settings):
 
     # 지연 상관: PUMP-A1 p1_out 이 current 를 5초 늦게 따라감 (1초 해상도)
     d = api.post("/api/analysis/pair", headers=h, json={
-        "a": f'{eid["PUMP-A1"]}:current', "b": f'{eid["PUMP-A1"]}:p1_out', "hours": 2, "resolution": "1s"}).json()
+        "a": f'{eid["PUMP-A1"]}:current', "b": f'{eid["PUMP-A1"]}:p1_out', "hours": 6, "resolution": "1s"}).json()  # 시드 후 6시간 안에 실행
     print("지연:", d["lag_seconds"], d["r_at_lag"])
     assert d["lag_seconds"] == 5 and d["r_at_lag"] > 0.9
 

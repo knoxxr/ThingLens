@@ -330,13 +330,22 @@ def profile_keys(ctx: Ctx, p: dict) -> None:
     intervals = {k: (estimate_interval([t for t, _ in pts]) or {}).get("interval_s") for k, pts in latest.items()}
     older = an.fetch_older_windows(a, ent, {k: iv for k, iv in intervals.items() if iv}, s.sample_points)
     numeric = an._numeric_keys(latest)
-    env = an.fetch_envelopes(a, ent, {k: intervals[k] for k in numeric if intervals[k]}, 7 * DAY_MS)
+    env = an.fetch_envelopes(a, ent, {k: intervals[k] for k in numeric if intervals[k]}, 7 * DAY_MS, _cache(ctx, ent["id"]))
     an.save_profile_and_samples(conn, ent, latest, older, env, "profile")
     t = now_ms()
     conn.execute("UPDATE entity SET profile_synced_ms=?, quality_checked_ms=? WHERE id=?", (t, t, ent["id"]))
     an.analyze_entity(conn, ent["id"])
     if ent["ts_synced_ms"] is None:
         q.enqueue(conn, "TS_SYNC", {"entity_id": ent["id"]}, q.PRIO_BACKFILL, f"ts:{ent['id']}")
+
+
+def _cache(ctx: Ctx, entity_id: str):
+    """범위 점검에 쓸 로컬 시계열 캐시 (store, 키별 워터마크, 허용 지연)."""
+    from ..tsstore import TsStore
+    wm = {r["key"]: r["last_ms"] for r in ctx.conn.execute(
+        "SELECT key, last_ms FROM ts_watermark WHERE entity_id=?", (entity_id,))}
+    lag = int((2 * ctx.settings.ts_sync_interval_h + 1) * 3_600_000)
+    return TsStore(ctx.settings.ts_root, ctx.settings.raw_retention_h), wm, lag
 
 
 def quality_check(ctx: Ctx, p: dict) -> None:
@@ -352,7 +361,7 @@ def quality_check(ctx: Ctx, p: dict) -> None:
         return
     latest = an.fetch_latest(a, ent, list(prof), s.sample_points)
     numeric = an._numeric_keys(latest)
-    env = an.fetch_envelopes(a, ent, {k: prof[k] for k in numeric if prof.get(k)}, DAY_MS)
+    env = an.fetch_envelopes(a, ent, {k: prof[k] for k in numeric if prof.get(k)}, DAY_MS, _cache(ctx, ent["id"]))
     an.save_profile_and_samples(conn, ent, latest, None, env, "daily")
     conn.execute("UPDATE entity SET quality_checked_ms=? WHERE id=?", (now_ms(), ent["id"]))
     an.analyze_entity(conn, ent["id"])

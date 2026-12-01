@@ -121,6 +121,8 @@ export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PAS
 | `THINGLENS_RATE_MAX` | 2.0 | TB 요청 상한 (req/s), 시간대 계수를 곱해 적용 |
 | `THINGLENS_RATE_WINDOWS` | 야간(01–06) 1.0, 평일 업무(08–19) 0.2 | JSON 목록 `[{"name","days","start","end","factor"}]` |
 | `THINGLENS_RATE_DEFAULT_FACTOR` | 0.5 | 어느 창에도 안 맞을 때 계수 |
+| `THINGLENS_POINTS_PER_TOKEN` | 10000 | 요청 무게: 원시값 이만큼을 읽는 요청 = 가벼운 요청 1건 분량 (작을수록 TB에 더 부드럽게) |
+| `THINGLENS_AUTH_HOLD_MIN` | 30 | TB 로그인 거부 시 요청을 멈추는 시간 (연동 계정 잠김 방지) |
 | `THINGLENS_TZ` | Asia/Seoul | 시간대 창 기준 |
 | `THINGLENS_META_SYNC_INTERVAL_H` | 6 | 엔티티 목록 동기화 주기 |
 | `THINGLENS_DETAIL_SYNC_INTERVAL_H` | 24 | 관계·속성·키 재확인 주기 |
@@ -137,6 +139,9 @@ export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PAS
 | `THINGLENS_TS_SYNC_INTERVAL_H` | 6 | 시계열 증분 수집 주기 |
 | `THINGLENS_TS_REQUESTS_PER_TASK` | 40 | 작업 1개가 TB에 보내는 최대 요청 수 |
 | `THINGLENS_CORR_BASELINE_DAYS` / `_CURRENT_HOURS` | 14 / 24 | 상관 변화: 기준 기간 / 비교할 최근 기간 |
+
+TB 부하 검토(요청 종류·실측·500대 추정·안전장치): [`docs/tb-load-review.md`](../docs/tb-load-review.md).
+수집 워커는 DB당 하나만 실행됩니다 (`scheduler` 실행 중에는 `sync-once` 가 거부됨).
 
 수집 관련 설정은 **워커(`thinglens scheduler`) 프로세스의 환경변수**가 기준입니다. 워커가 실제 적용 중인 값을 DB에 기록하고, 화면은 그 값을 보여줍니다.
 
@@ -185,7 +190,7 @@ API 문서(자동): `http://<서버>:8000/docs`
 ## 테스트
 
 ```bash
-.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (80개)
+.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (87개)
 THINGLENS_IT_TB_URL=http://localhost:8080 .venv/bin/pytest -m integration -s   # 실제 테스트 TB (deploy/test-env + 시드)
 ```
 

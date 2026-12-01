@@ -17,7 +17,7 @@ from ..config import Settings
 from ..db import dumps, now_ms
 from ..sync.handlers import HANDLERS, Ctx
 from ..tb.adapter import TbAdapter
-from ..tb.client import CircuitOpen, TbClient, TbError
+from ..tb.client import AuthFailed, CircuitOpen, TbClient, TbError
 from . import queue as q
 from .budget import window_for
 
@@ -29,7 +29,7 @@ class Worker:
         self.conn = conn
         self.client = client
         self.settings = settings
-        self.ctx = Ctx(conn, TbAdapter(client, settings.page_size), settings)
+        self.ctx = Ctx(conn, TbAdapter(client, settings.page_size, settings.points_per_token), settings)
         self._clock = clock or (lambda: datetime.now(ZoneInfo(settings.timezone)))
         self._last_housekeeping = 0
         client._on_request = self._log_request
@@ -106,6 +106,14 @@ class Worker:
                 q.complete(self.conn, row["id"])
             self._heartbeat(window)
             return kind
+        except AuthFailed as e:
+            # 같은 계정으로 계속 시도하면 TB가 계정을 잠글 수 있다 → 일정 시간 TB 요청을 모두 멈춤
+            hold = self.settings.auth_hold_min * 60
+            self.client.limiter.open_until = self.client.limiter._clock() + hold
+            q.release(self.conn, row["id"], int(hold * 1000) + 1000)
+            log.error("TB 로그인 거부 — %.0f분 동안 요청 중단: %s", hold / 60, e)
+            self._heartbeat(window, f"TB 로그인 거부 — 계정·비밀번호 확인 필요 ({hold / 60:.0f}분 후 재시도)")
+            return "circuit_open"
         except CircuitOpen as e:
             q.release(self.conn, row["id"], int(e.seconds * 1000) + 1000)
             self._heartbeat(window, str(e))
@@ -139,6 +147,24 @@ class Worker:
                 continue
             n += 1
         return n
+
+
+class WorkerLockError(RuntimeError):
+    pass
+
+
+def acquire_worker_lock(db_path: str):
+    """수집 워커는 DB당 하나만. 둘이 돌면 속도 제한이 각자 적용돼 TB 요청이 두 배가 되고,
+    시작할 때 '실행 중' 작업을 되돌리는 처리 때문에 같은 작업이 겹쳐 실행된다. 반환한 파일을 닫으면 해제."""
+    import fcntl
+    f = open(f"{db_path}.worker.lock", "a+")
+    try:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise WorkerLockError(f"다른 수집 워커가 이미 실행 중입니다 ({db_path}). "
+                              "scheduler 와 sync-once 는 동시에 실행할 수 없습니다.")
+    return f
 
 
 def build_worker(conn, settings: Settings, transport=None, sleep=time.sleep) -> Worker:

@@ -40,6 +40,8 @@ class Settings:
     # 저부하 수집 (계획서 §3.3, §3.5)
     rate_max: float = 2.0                 # req/s 상한 (시간대 계수 곱하기 전)
     rate_min: float = 0.1
+    points_per_token: int = 10_000        # 원시값 이만큼을 읽는 요청 = 가벼운 요청 1건 분량 (요청 무게 반영)
+    auth_hold_min: float = 30.0           # TB 로그인 거부 시 이 시간 동안 시도 중단 (계정 잠김 방지)
     rate_windows: list = field(default_factory=lambda: list(DEFAULT_RATE_WINDOWS))
     rate_default_factor: float = 0.5
     page_size: int = 100
@@ -88,6 +90,8 @@ class Settings:
         s.tb_timeout_s = _env("TB_TIMEOUT_S", s.tb_timeout_s, float)
         s.rate_max = _env("THINGLENS_RATE_MAX", s.rate_max, float)
         s.rate_default_factor = _env("THINGLENS_RATE_DEFAULT_FACTOR", s.rate_default_factor, float)
+        s.points_per_token = _env("THINGLENS_POINTS_PER_TOKEN", s.points_per_token, int)
+        s.auth_hold_min = _env("THINGLENS_AUTH_HOLD_MIN", s.auth_hold_min, float)
         windows = _env("THINGLENS_RATE_WINDOWS")
         if windows:
             s.rate_windows = json.loads(windows)

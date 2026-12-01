@@ -15,6 +15,7 @@ from .client import TbClient, TbError
 
 NULL_UUID = "13814000-1dd2-11b2-8080-808080808080"
 DAY_MS = 86_400_000
+POINTS_PER_TOKEN = 10_000   # 원시값 1만 개를 읽는 요청 = 가벼운 요청 1건 분량의 예산 (설정으로 변경)
 
 
 @dataclass
@@ -35,6 +36,10 @@ class EntityRec:
 class TbAdapter:
     client: TbClient
     page_size: int = 100
+    points_per_token: int = POINTS_PER_TOKEN
+
+    def _cost(self, points: float) -> float:
+        return 1.0 + max(0.0, points) / max(1, self.points_per_token)
     _list_mode: dict = field(default_factory=dict)  # entity_type -> "pe" | "ce" | "query"
 
     # -- 엔티티 ---------------------------------------------------------------
@@ -176,7 +181,7 @@ class TbAdapter:
                                category="keys") or []
 
     def ts_agg(self, entity_type: str, entity_id: str, keys: list[str], start_ts: int, end_ts: int,
-               agg: str) -> dict[str, list[dict]]:
+               agg: str, expected_points: float = 0) -> dict[str, list[dict]]:
         """**구간 1개짜리** 집계만 허용 (interval = 전체 구간). 구간이 여러 개면 구간마다 Cassandra 조회가
         생기므로(Phase 0 실측) 이 함수로는 요청할 수 없다."""
         if agg not in ("MIN", "MAX", "COUNT", "AVG", "SUM"):
@@ -185,7 +190,7 @@ class TbAdapter:
             f"/api/plugins/telemetry/{entity_type}/{entity_id}/values/timeseries",
             params={"keys": ",".join(keys), "startTs": start_ts, "endTs": end_ts, "interval": end_ts - start_ts,
                     "agg": agg, "limit": 10},
-            category="envelope") or {}
+            category="envelope", cost=self._cost(expected_points)) or {}
 
     def ts_raw(self, entity_type: str, entity_id: str, keys: list[str], start_ts: int, end_ts: int,
                limit: int, order: str = "DESC") -> dict[str, list[dict]]:
@@ -194,4 +199,4 @@ class TbAdapter:
             f"/api/plugins/telemetry/{entity_type}/{entity_id}/values/timeseries",
             params={"keys": ",".join(keys), "startTs": start_ts, "endTs": end_ts, "limit": limit,
                     "agg": "NONE", "orderBy": order},
-            category="samples") or {}
+            category="samples", cost=self._cost(limit * len(keys))) or {}

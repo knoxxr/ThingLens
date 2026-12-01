@@ -183,8 +183,9 @@ def corr_check(conn, store: TsStore, settings) -> dict:
             if len(kept) < 2:
                 continue
             raw = mat
-            mat = C.transform(mat, grid, remove_daily=True, tz_offset_ms=tz)  # 하루 주기로 인한 상관 제외
             base = grid < cur_start
+            # 하루 주기로 인한 상관 제외 — 하루 패턴은 기준 기간에서만 구한다
+            mat = C.transform(mat, grid, remove_daily=True, tz_offset_ms=tz, profile_mask=base)
             days = [(d, d + DAY_MS) for d in range(cur_start - DAY_MS, base_start - 1, -DAY_MS)]
             day_sel = [(grid >= a) & (grid < b) for a, b in days]
             flat_now = [_flat(raw[i, ~base]) for i in range(len(kept))]

@@ -157,6 +157,21 @@ class TsStore:
         return sorted(os.path.join(d, f) for f in os.listdir(d)
                       if f.endswith(".parquet") and lo <= f[:n] <= hi)
 
+    def envelope(self, entity_id: str, key: str, start: int, end: int) -> dict | None:
+        """[start, end) 의 최소·최대·숫자 값 개수·첫 시각 (1분 집계에서). 캐시에 없으면 None."""
+        files = self._files("1m", entity_id, key, start, end)
+        if not files:
+            return None
+        con = duckdb.connect()
+        try:
+            r = con.execute("SELECT min(min), max(max), sum(count), min(ts) FROM read_parquet(?)"
+                            " WHERE ts >= ? AND ts < ? AND count > 0", [files, start, end]).fetchone()
+        finally:
+            con.close()
+        if not r or r[2] is None:
+            return None
+        return {"min": r[0], "max": r[1], "count": int(r[2]), "first_ts": int(r[3])}
+
     def read(self, entity_id: str, key: str, start: int, end: int, bucket_ms: int) -> tuple[np.ndarray, np.ndarray]:
         """[start, end) 구간을 bucket_ms 간격 격자로 집계한 (버킷 시각, 평균) — 비어 있는 버킷은 반환하지 않음."""
         if bucket_ms < MIN_MS:
