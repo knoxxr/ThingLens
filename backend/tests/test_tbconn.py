@@ -38,6 +38,13 @@ def test_save_encrypts_password_and_never_exposes_it(conn, settings):
     with pytest.raises(ValueError, match="주소를 바꾸면"):
         tbconn.save(conn, settings, url="https://evil.test", username="reader2", password="", verify_tls=True, by="a")
     assert tbconn.load(conn, settings)["url"] == "http://tb.test"
+    # 인증서 검증을 끄는 것도 마찬가지 (켜는 건 비밀번호 없이 가능)
+    with pytest.raises(ValueError, match="TLS"):
+        tbconn.save(conn, settings, url="http://tb.test", username="reader2", password="", verify_tls=False, by="a")
+    assert tbconn.load(conn, settings)["verify_tls"] is True
+    tbconn.save(conn, settings, url="http://tb.test", username="reader2", password="s3cret-pw", verify_tls=False, by="a")
+    tbconn.save(conn, settings, url="http://tb.test", username="reader2", password="", verify_tls=True, by="a")
+    assert tbconn.load(conn, settings)["verify_tls"] is True
     tbconn.save(conn, settings, url="https://tb2.test", username="reader2", password="new-pw", verify_tls=True, by="a")
     assert tbconn.load(conn, settings)["password"] == "new-pw"
 
@@ -155,5 +162,13 @@ def test_connection_test_endpoint(api, conn, tb):
     assert len(tb.logins) == n
     r = api.put("/api/tb-connection", headers=ad, json={"url": "https://attacker.test", "username": "reader"})
     assert r.status_code == 400
-    assert conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='TB_CONNECTION_TEST'").fetchone()[0] == 3
+    r = api.post("/api/tb-connection/test", headers=ad, json={"url": "http://tb.test", "username": "reader", "verify_tls": False})
+    assert r.status_code == 400 and "TLS" in r.json()["detail"]
+    assert len(tb.logins) == n
+    # 실패 메시지에 상대 서버의 응답 본문을 싣지 않음 (상태 코드만)
+    tb.fail["/api/auth/login"] = [500]
+    bad = api.post("/api/tb-connection/test", headers=ad,
+                   json={"url": "http://tb.test", "username": "reader", "password": "pw"}).json()
+    assert bad == {"ok": False, "message": "TB 연결 실패: HTTP 500"}
+    assert conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='TB_CONNECTION_TEST'").fetchone()[0] == 4
     assert conn.execute("SELECT COUNT(*) FROM app_setting WHERE key='tb_connection'").fetchone()[0] == 0  # 시험은 저장 안 함

@@ -61,6 +61,17 @@ def validate_url(url: str) -> str:
     return url
 
 
+def reuse_blocked(stored_url: str | None, stored_verify_tls: bool, url: str, verify_tls: bool) -> str | None:
+    """저장된 비밀번호를 (다시 입력받지 않고) 이 연결에 써도 되는지. 안 되면 사유.
+    저장된 비밀번호는 저장된 주소로, 저장 당시보다 약하지 않은 TLS 로만 보낸다 — 관리자 화면에서
+    주소를 바꾸거나 인증서 검증을 꺼서 비밀번호를 다른 서버·가로채는 쪽으로 보내는 것을 막는다."""
+    if not stored_url or url != validate_url(stored_url):
+        return "주소를 바꾸면 TB 비밀번호를 다시 입력해야 합니다"
+    if stored_verify_tls and not verify_tls:
+        return "TLS 인증서 검증을 끄려면 TB 비밀번호를 다시 입력해야 합니다"
+    return None
+
+
 def _row(conn):
     return conn.execute("SELECT value_json, updated_by, updated_ms FROM app_setting WHERE key=?",
                         (SETTING_KEY,)).fetchone()
@@ -110,9 +121,9 @@ def save(conn, settings: Settings, *, url: str, username: str, password: str | N
     old = loads(r["value_json"]) if r else {}
     if password:
         enc = _fernet(settings, create=True).encrypt(password.encode()).decode()
-    elif old.get("password_enc") and url != old.get("url"):
-        # 저장된 비밀번호를 다른 서버로 보내지 않는다 (주소만 바꿔 비밀번호를 빼내는 것 방지)
-        raise ValueError("주소를 바꾸면 TB 비밀번호를 다시 입력해야 합니다")
+    elif old.get("password_enc") and (blocked := reuse_blocked(old.get("url"), old.get("verify_tls", True),
+                                                               url, verify_tls)):
+        raise ValueError(blocked)
     elif old.get("password_enc") and not load(conn, settings)["error"]:
         enc = old["password_enc"]
     else:

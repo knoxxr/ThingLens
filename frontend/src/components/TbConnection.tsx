@@ -44,8 +44,9 @@ export function TbConnectionCard({ isAdmin }: { isAdmin: boolean }) {
     setForm((f) => (f ? { ...f, ...patch } : f));
   };
   const urlDiffers = !!form && form.url.trim().replace(/\/+$/, "") !== c.url;
-  // 저장된 비밀번호는 저장된 주소로만 보낸다 — 주소를 바꾸면 다시 입력 (서버도 같은 규칙으로 거부)
-  const needPassword = !c.password_set || !!c.error || c.source === "env" || urlDiffers;
+  // 저장된 비밀번호는 저장된 주소로, 인증서 검증을 끄지 않은 채로만 보낸다 — 아니면 다시 입력 (서버도 같은 규칙으로 거부)
+  const tlsWeakened = !!form && c.verify_tls && !form.verify_tls;
+  const needPassword = !c.password_set || !!c.error || c.source === "env" || urlDiffers || tlsWeakened;
   const urlChanged = urlDiffers && c.has_data;
 
   const applied = !c.worker.alive

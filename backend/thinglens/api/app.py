@@ -271,9 +271,9 @@ def create_app(settings: Settings | None = None, tb_transport=None) -> FastAPI:
         password = req.password
         if not password:
             stored = tbconn.load(conn, settings)
-            if stored["password"] and url != tbconn.validate_url(stored["url"]):
-                # 저장된 비밀번호는 저장된 주소로만 보낸다 (다른 주소로 시험해 비밀번호를 빼내는 것 방지)
-                raise HTTPException(400, "주소를 바꾸면 TB 비밀번호를 다시 입력해야 합니다")
+            if stored["password"] and (blocked := tbconn.reuse_blocked(stored["url"], stored["verify_tls"],
+                                                                       url, req.verify_tls)):
+                raise HTTPException(400, blocked)
             password = stored["password"]
         if not req.username.strip() or not password:
             raise HTTPException(400, "TB 계정과 비밀번호를 입력하세요")
@@ -293,8 +293,15 @@ def create_app(settings: Settings | None = None, tb_transport=None) -> FastAPI:
         except AuthFailed:
             result = {"ok": False, "message": "TB 로그인 거부 — 계정·비밀번호를 확인하세요"}
         except TbError as e:
-            hint = " (주소·방화벽·TLS 인증서를 확인하세요)" if e.status is None else ""
-            result = {"ok": False, "message": f"TB 연결 실패: {e}{hint}"}
+            # 응답 본문은 돌려주지 않는다 — 임의 주소를 시험해 내부망 응답을 읽는 데 쓰이지 않도록 상태만
+            if e.status is None:
+                why = "시간 초과" if getattr(e, "timed_out", False) else "연결할 수 없음"
+                msg = f"TB 연결 실패: {why} (주소·방화벽·TLS 인증서를 확인하세요)"
+            elif e.status == 404:
+                msg = "TB 연결 실패: HTTP 404 — ThingsBoard 주소가 맞는지 확인하세요"
+            else:
+                msg = f"TB 연결 실패: HTTP {e.status}"
+            result = {"ok": False, "message": msg}
         except ValueError:
             result = {"ok": False, "message": "ThingsBoard 응답이 아닙니다 — 주소를 확인하세요"}
         finally:
