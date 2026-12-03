@@ -54,9 +54,7 @@ def main(argv=None) -> int:
     if args.cmd in ("scheduler", "sync-once"):
         from .scheduler import queue as q
         from .scheduler.worker import build_worker
-        if not s.tb_username or not s.tb_password:
-            print("TB_USERNAME / TB_PASSWORD 환경변수를 설정하세요", file=sys.stderr)
-            return 1
+        from . import tbconn
         from .scheduler.worker import WorkerLockError, acquire_worker_lock
         try:
             lock = acquire_worker_lock(s.db_path)  # noqa: F841 — 프로세스가 끝날 때까지 유지
@@ -64,6 +62,14 @@ def main(argv=None) -> int:
             print(e, file=sys.stderr)
             return 1
         conn = connect(s.db_path)
+        c = tbconn.load(conn, s)
+        if not (c["username"] and c["password"]):
+            msg = c["error"] or ("TB 연결 설정이 없습니다 — 웹 화면(수집 상태 → ThingsBoard 연결)에서 입력하거나 "
+                                 "TB_URL / TB_USERNAME / TB_PASSWORD 환경변수를 설정하세요")
+            if args.cmd == "sync-once":
+                print(msg, file=sys.stderr)
+                return 1
+            print(msg + " (설정될 때까지 대기합니다)", file=sys.stderr)
         w = build_worker(conn, s)
         if args.cmd == "sync-once":
             if args.force and not conn.execute("SELECT 1 FROM sync_cycle WHERE status='RUNNING'").fetchone():

@@ -61,7 +61,14 @@ export interface SchedulerStatus {
   queue: Record<string, Record<string, number>>; pending: number; cycles: Cycle[];
   rate_max: number | null; rate_windows: { name: string; days: string; start: string; end: string; factor: number }[];
   ts_store?: { series_1m: number; series_raw: number; bytes: number }; ts_backlog?: number;
+  tb_configured: boolean;
 }
+export interface TbConnection {
+  source: "ui" | "env"; url: string; username: string; password_set: boolean; verify_tls: boolean;
+  updated_by: string | null; updated_ms: number | null; error: string | null; has_data: boolean;
+  worker: { alive: boolean; url: string | null; username: string | null; applied: boolean };
+}
+export interface TbConnectionTest { ok: boolean; message: string; authority?: string | null }
 export interface MetricBucket { ts_ms: number; requests: number; p95_ms: number | null; load_errors: number }
 
 export interface Entity {

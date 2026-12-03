@@ -105,14 +105,28 @@ cd backend
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 export THINGLENS_DB=data/thinglens.db
-export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PASSWORD=...
 .venv/bin/thinglens init-db
 .venv/bin/thinglens user-add admin --role ADMIN          # 비밀번호 입력
-.venv/bin/thinglens scheduler &                           # 상주 워커
+.venv/bin/thinglens scheduler &                           # 상주 워커 (TB 연결 설정이 없으면 설정될 때까지 대기)
 .venv/bin/thinglens api --host 0.0.0.0 --port 8000        # REST API
 ```
 
+Windows: `.venv\Scripts\thinglens ...` (같은 명령, `tzdata`는 자동 설치).
+
 점검용: `thinglens sync-once --force --full` (주기 1회를 끝까지 실행 후 종료), `thinglens status`
+
+### ThingsBoard 연결 설정
+
+웹 화면 **수집 상태 → ThingsBoard 연결**에서 관리자가 주소·계정·비밀번호·TLS 검증을 입력합니다 ('연결 시험'으로 로그인 1회 확인 후 저장).
+저장하면 실행 중인 워커가 재시작 없이 몇 초 안에 새 설정으로 접속하고, 로그인 거부로 멈춰 있던 작업도 바로 다시 시도합니다.
+
+- **우선순위**: 화면 설정이 있으면 화면 설정, 없으면 환경변수 `TB_URL` · `TB_USERNAME` · `TB_PASSWORD` · `TB_VERIFY_TLS` (기존 방식 그대로 동작).
+- **비밀번호 보관**: Fernet으로 암호화해 DB(`app_setting`)에 저장, 키는 `THINGLENS_SECRET_KEY_FILE`(기본 DB 디렉터리의 `thinglens.secret.key`, 처음 저장할 때 생성).
+  API 서버와 워커가 **같은 키 파일**을 읽어야 합니다. DB만 다른 서버로 옮기면 비밀번호를 다시 입력해야 하며, 키 파일은 DB 백업과 따로 보관하세요.
+  비밀번호는 API 응답·감사 로그에 나오지 않습니다 (설정 여부·변경 여부만).
+- **연결 시험**은 재시도하지 않습니다 — 잘못된 비밀번호로 반복 로그인하면 TB가 계정을 잠글 수 있기 때문.
+- 이미 데이터를 모은 DB에서 **다른 ThingsBoard**로 주소를 바꾸면 데이터가 섞입니다 (화면에서 경고). 새 TB는 새 `THINGLENS_DB`로 실행하세요.
+- 사내 CA 인증서(`TB_CA_BUNDLE`)와 시간 초과(`TB_TIMEOUT_S`)는 환경변수로만 설정합니다.
 
 ### 주요 설정 (환경변수)
 
@@ -129,7 +143,9 @@ export TB_URL=https://tb.사내주소 TB_USERNAME=thinglens-reader@회사 TB_PAS
 | `THINGLENS_PROFILE_INTERVAL_D` | 7 | 키 분석(샘플 3개 창 + 7일 범위) 주기 |
 | `THINGLENS_QUALITY_INTERVAL_H` | 24 | 품질 점검(최근 샘플 + 24시간 범위) 주기 |
 | `THINGLENS_SAMPLE_POINTS` | 60 | 창당 키별 원시값 수 |
-| `TB_CA_BUNDLE` / `TB_VERIFY_TLS` | - / true | 사내 인증서 |
+| `TB_URL` / `TB_USERNAME` / `TB_PASSWORD` | localhost:8080 / - / - | TB 접속 (화면에서 저장한 설정이 있으면 그것이 우선) |
+| `TB_CA_BUNDLE` / `TB_VERIFY_TLS` | - / true | 사내 인증서 (검증을 끄면 CA 묶음도 쓰지 않음) |
+| `THINGLENS_SECRET_KEY_FILE` | DB 디렉터리/`thinglens.secret.key` | 화면에서 입력한 TB 비밀번호 암호화 키 (API·워커 공용) |
 | `THINGLENS_WEB_DIR` | - | 빌드된 웹 화면 경로 (`frontend/dist`). 지정 시 `/` 에서 화면 제공 |
 | `THINGLENS_HIERARCHY_RELATIONS` | Contains | 계층으로 볼 관계 유형 (쉼표 구분) |
 | `THINGLENS_MAX_HIERARCHY_DEPTH` | 6 | 이보다 깊으면 '과도한 깊이' 참고 이슈 |
@@ -154,6 +170,8 @@ TB 부하 검토(요청 종류·실측·500대 추정·안전장치): [`docs/tb-
 | GET | `/api/scheduler` | ADMIN·ANALYST | 워커 상태, 현재 속도·시간대 창, 최근 15분 요청 수·지연·부하 오류, 큐, 최근 주기 |
 | GET | `/api/scheduler/metrics?minutes=` | ADMIN·ANALYST | 분 단위 TB 요청 수·p95 지연·부하 오류 (차트용) |
 | POST | `/api/scheduler/pause`, `/resume`, `/sync-now?full=` | ADMIN | 제어 (감사 기록) |
+| GET/PUT | `/api/tb-connection` | 조회 ADMIN·ANALYST, 변경 ADMIN | TB 연결 설정 (비밀번호는 설정 여부만), 워커 적용 여부. PUT 의 `password` 를 비우면 유지 (감사 기록) |
+| POST | `/api/tb-connection/test` | ADMIN | 입력값으로 TB 로그인 1회 + 내 정보 조회 (저장 안 함, 재시도 없음, 감사 기록) |
 | GET | `/api/entities?entity_type=&q=&profile=` | 로그인(범위 적용) | 엔티티 목록 |
 | GET | `/api/entities-facets` | 로그인(범위 적용) | 유형·프로파일별 엔티티 수 (필터용) |
 | GET | `/api/entities/{id}` | 로그인(범위 적용) | 관계(in/out)·속성·키(보고 주기·등급) |
@@ -190,7 +208,7 @@ API 문서(자동): `http://<서버>:8000/docs`
 ## 테스트
 
 ```bash
-.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (87개)
+.venv/bin/pytest -q                                  # 단위·가짜 TB 테스트 (94개)
 THINGLENS_IT_TB_URL=http://localhost:8080 .venv/bin/pytest -m integration -s   # 실제 테스트 TB (deploy/test-env + 시드)
 ```
 

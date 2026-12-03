@@ -36,6 +36,7 @@ class Settings:
     tb_verify_tls: bool = True
     tb_ca_bundle: str | None = None
     tb_timeout_s: float = 30.0
+    secret_key_file: str | None = None    # 화면에서 입력한 TB 비밀번호 암호화 키 (기본: DB 디렉터리/thinglens.secret.key)
 
     # 저부하 수집 (계획서 §3.3, §3.5)
     rate_max: float = 2.0                 # req/s 상한 (시간대 계수 곱하기 전)
@@ -88,6 +89,7 @@ class Settings:
         s.tb_verify_tls = _env("TB_VERIFY_TLS", s.tb_verify_tls, _bool)
         s.tb_ca_bundle = _env("TB_CA_BUNDLE", s.tb_ca_bundle)
         s.tb_timeout_s = _env("TB_TIMEOUT_S", s.tb_timeout_s, float)
+        s.secret_key_file = _env("THINGLENS_SECRET_KEY_FILE", s.secret_key_file)
         s.rate_max = _env("THINGLENS_RATE_MAX", s.rate_max, float)
         s.rate_default_factor = _env("THINGLENS_RATE_DEFAULT_FACTOR", s.rate_default_factor, float)
         s.points_per_token = _env("THINGLENS_POINTS_PER_TOKEN", s.points_per_token, int)

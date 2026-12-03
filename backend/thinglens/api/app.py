@@ -21,6 +21,7 @@ from ..sync.analysis import analyze_entity
 from .. import consistency as cons
 from .. import corr_service as cs
 from ..tsstore import TsStore
+from .. import tbconn
 from .. import topology as topo_mod
 from ..semantics.dictionary import TB_DYNAMIC_ATTRIBUTES
 
@@ -72,6 +73,13 @@ class NamingDecisionReq(BaseModel):
     proposed_unit: str | None = None
 
 
+class TbConnReq(BaseModel):
+    url: str
+    username: str
+    password: str | None = None     # 비우면 저장된 비밀번호 유지
+    verify_tls: bool = True
+
+
 class UserCreateReq(BaseModel):
     login: str
     password: str
@@ -79,7 +87,8 @@ class UserCreateReq(BaseModel):
     customer_ids: list[str] = []
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, tb_transport=None) -> FastAPI:
+    """tb_transport: 'TB 연결 시험'에 쓸 httpx 전송 (테스트에서 가짜 TB 주입)."""
     settings = settings or Settings.from_env()
     app = FastAPI(title="ThingLens", version="0.1.0")
 
@@ -185,6 +194,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             " AND ts_synced_ms IS NULL").fetchone()[0]
         st["rate_max"] = cfg.get("rate_max")
         st["rate_windows"] = cfg.get("rate_windows", [])
+        tc = tbconn.load(conn, settings)
+        st["tb_configured"] = bool(tc["username"] and tc["password"] and not tc["error"])
         return st
 
     def _set_paused(conn, user, paused: bool):
@@ -213,6 +224,84 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         tid = q.enqueue(conn, "START_CYCLE", {"full": full}, q.PRIO_CYCLE, "cycle")
         users.audit(conn, user["id"], user["login"], "SYNC_NOW", detail={"full": full})
         return {"queued": tid is not None}
+
+    # -- ThingsBoard 연결 설정 -----------------------------------------------------
+    @app.get("/api/tb-connection")
+    def tb_connection(conn: Db, user: User):
+        """현재 연결 설정 (비밀번호는 설정 여부만), 워커 적용 여부."""
+        require(user, "ADMIN", "ANALYST")
+        c = tbconn.public(conn, settings)
+        st = conn.execute("SELECT worker_config, last_heartbeat_ms FROM scheduler_state WHERE id=1").fetchone()
+        cfg = loads(st["worker_config"]) or {}
+        hb = st["last_heartbeat_ms"]
+        c["worker"] = {"alive": bool(hb and now_ms() - hb < 60_000), "url": cfg.get("tb_url"),
+                       "username": cfg.get("tb_username"),
+                       "applied": "tb_conn_version" in cfg and cfg["tb_conn_version"] == tbconn.version(conn)}
+        c["has_data"] = conn.execute("SELECT 1 FROM entity LIMIT 1").fetchone() is not None
+        return c
+
+    @app.put("/api/tb-connection")
+    def put_tb_connection(req: TbConnReq, conn: Db, user: User):
+        require(user, "ADMIN")
+        before = tbconn.public(conn, settings)
+        try:
+            out = tbconn.save(conn, settings, url=req.url, username=req.username, password=req.password or None,
+                              verify_tls=req.verify_tls, by=user["login"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except tbconn.SecretKeyError as e:
+            raise HTTPException(500, str(e))
+        users.audit(conn, user["id"], user["login"], "TB_CONNECTION_UPDATE", out["url"], {
+            "url": out["url"], "username": out["username"], "verify_tls": out["verify_tls"],
+            "password_changed": bool(req.password), "previous_url": before["url"], "previous_source": before["source"]})
+        return out
+
+    @app.post("/api/tb-connection/test")
+    def test_tb_connection(req: TbConnReq, conn: Db, user: User):
+        """입력한 값으로 TB 에 로그인 1회 + 내 정보 조회 1회 (저장하지 않음). 재시도하지 않는다 —
+        잘못된 비밀번호로 반복 로그인하면 TB가 계정을 잠글 수 있으므로."""
+        require(user, "ADMIN")
+        from ..scheduler.worker import tls_verify
+        from ..tb.client import AuthFailed, TbClient, TbError
+        from ..tb.ratelimit import AdaptiveRateLimiter
+        try:
+            url = tbconn.validate_url(req.url)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        password = req.password
+        if not password:
+            stored = tbconn.load(conn, settings)
+            if stored["password"] and url != tbconn.validate_url(stored["url"]):
+                # 저장된 비밀번호는 저장된 주소로만 보낸다 (다른 주소로 시험해 비밀번호를 빼내는 것 방지)
+                raise HTTPException(400, "주소를 바꾸면 TB 비밀번호를 다시 입력해야 합니다")
+            password = stored["password"]
+        if not req.username.strip() or not password:
+            raise HTTPException(400, "TB 계정과 비밀번호를 입력하세요")
+        s = Settings(tb_verify_tls=req.verify_tls, tb_ca_bundle=settings.tb_ca_bundle)
+        client = TbClient(url, req.username.strip(), password, AdaptiveRateLimiter(5.0, 0.1),
+                          timeout=min(settings.tb_timeout_s, 15.0), verify=tls_verify(s), transport=tb_transport,
+                          max_retries=0)
+        result: dict
+        try:
+            client.login()
+            me = client.get("/api/auth/user", category="auth") or {}
+            authority = me.get("authority")
+            msg = f"연결 성공 — {me.get('email') or req.username} ({authority or '권한 알 수 없음'})"
+            if authority and authority != "TENANT_ADMIN":
+                msg += ". 테넌트 관리자 계정이 아니면 일부 디바이스·에셋을 읽지 못할 수 있습니다"
+            result = {"ok": True, "message": msg, "authority": authority}
+        except AuthFailed:
+            result = {"ok": False, "message": "TB 로그인 거부 — 계정·비밀번호를 확인하세요"}
+        except TbError as e:
+            hint = " (주소·방화벽·TLS 인증서를 확인하세요)" if e.status is None else ""
+            result = {"ok": False, "message": f"TB 연결 실패: {e}{hint}"}
+        except ValueError:
+            result = {"ok": False, "message": "ThingsBoard 응답이 아닙니다 — 주소를 확인하세요"}
+        finally:
+            client.close()
+        users.audit(conn, user["id"], user["login"], "TB_CONNECTION_TEST", url,
+                    {"username": req.username.strip(), "ok": result["ok"]})
+        return result
 
     # -- 엔티티 ------------------------------------------------------------------
     @app.get("/api/entities")

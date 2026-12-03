@@ -7,12 +7,16 @@ import { fmtTime, ROLE_LABEL, short } from "../format";
 const ACTION_LABEL: Record<string, string> = {
   LOGIN: "로그인", LOGIN_FAILED: "로그인 실패", SCHEDULER_PAUSE: "수집 일시정지", SCHEDULER_RESUME: "수집 재개",
   SYNC_NOW: "지금 동기화", USER_CREATE: "사용자 추가",
+  TB_CONNECTION_UPDATE: "TB 연결 변경", TB_CONNECTION_TEST: "TB 연결 시험",
 };
 
 function auditDetail(a: AuditRow): string {
   const d = a.detail as Record<string, unknown> | null;
   if (!d) return "";
   if (a.action === "SYNC_NOW") return d.full ? "관계·속성·키 전체 재확인" : "엔티티 목록만";
+  if (a.action === "TB_CONNECTION_UPDATE")
+    return `계정 ${d.username}${d.password_changed ? " · 비밀번호 변경" : ""}${d.previous_url !== d.url ? ` · 이전 ${d.previous_url}` : ""}`;
+  if (a.action === "TB_CONNECTION_TEST") return `계정 ${d.username} · ${d.ok ? "성공" : "실패"}`;
   if (a.action === "USER_CREATE") return `역할 ${ROLE_LABEL[d.role as Role] ?? d.role}`;
   return short(d, 50);
 }

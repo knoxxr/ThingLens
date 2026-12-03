@@ -29,6 +29,7 @@ class FakeTb:
         self.now_ms = int(time.time() * 1000)
         self.agg_requests: list[tuple[str, int]] = []
         self.groups: dict[str, dict] = {}     # [PE] id -> {type, name, members}
+        self.logins: list[str] = []           # 로그인 시도한 계정 (순서대로)
 
     def add_group(self, gtype, name, members) -> str:
         gid = uid()
@@ -96,6 +97,7 @@ class FakeTb:
                 return httpx.Response(code, json={"message": "injected"})
         if path == "/api/auth/login":
             body = json.loads(request.content)
+            self.logins.append(body.get("username"))
             if body.get("password") != "pw":
                 return httpx.Response(401, json={"message": "bad credentials"})
             return httpx.Response(200, json={"token": f"t{self.token_gen}", "refreshToken": "r"})
@@ -105,6 +107,8 @@ class FakeTb:
         if request.headers.get("X-Authorization") != f"Bearer t{self.token_gen}":
             return httpx.Response(401, json={"message": "expired"})
 
+        if path == "/api/auth/user":
+            return httpx.Response(200, json={"email": "reader@test", "authority": "TENANT_ADMIN"})
         if path == "/api/customers":
             items = [{"id": {"entityType": "CUSTOMER", "id": k}, "title": v["title"],
                       **({"parentCustomerId": {"entityType": "CUSTOMER", "id": v["parent"]}} if v["parent"] else {})}

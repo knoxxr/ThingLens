@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api, type MetricBucket, type SchedulerStatus, type User } from "../api";
 import { ErrorBox, Loading, Status, Tile } from "../components/bits";
 import { MinuteChart } from "../components/MinuteChart";
+import { TbConnectionCard } from "../components/TbConnection";
 import { fmtAgo, fmtBytes, fmtTime, TASK_LABEL } from "../format";
 
 const RANGES = [{ m: 60, label: "1시간" }, { m: 360, label: "6시간" }, { m: 1440, label: "24시간" }];
@@ -31,6 +32,7 @@ export default function Scheduler({ user }: { user: User }) {
 
   const worker = !s.worker_alive
     ? <Status kind="critical">중지됨</Status>
+    : !s.tb_configured ? <Status kind="critical">TB 설정 필요</Status>
     : s.paused ? <Status kind="warning">일시정지</Status>
     : circuit ? <Status kind="critical">보호 정지</Status>
     : <Status kind="good">수집 중</Status>;
@@ -61,6 +63,8 @@ export default function Scheduler({ user }: { user: User }) {
       {circuit && <div className="banner critical">TB 오류가 연속으로 발생해 {fmtTime(s.circuit_open_until_ms, false)}까지 요청을 멈췄습니다. 이후 자동으로 재개합니다.</div>}
       {s.paused ? <div className="banner warning">{s.paused_by}님이 {fmtTime(s.paused_ms)}에 수집을 일시정지했습니다.</div> : null}
       {act.error && <ErrorBox error={act.error} />}
+
+      <TbConnectionCard isAdmin={isAdmin} />
 
       <div className="grid tiles" style={{ marginBottom: 14 }}>
         <Tile label="워커" value={worker} hint={`마지막 신호 ${fmtAgo(s.last_heartbeat_ms)}`} />
